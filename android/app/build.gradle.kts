@@ -21,7 +21,7 @@ android {
     // ✅ UPDATED: Bumped to 36. 
     // Newer Flutter plugins and AndroidX Media3 dependencies strictly require SDK 35/36.
     compileSdk = 36 
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         // ✅ Enable Desugaring
@@ -29,10 +29,6 @@ android {
         
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     // ✅ Disable strict lint checks to prevent build interruptions
@@ -93,4 +89,11 @@ dependencies {
     implementation("androidx.multidex:multidex:2.0.1")
     
     implementation("androidx.core:core-splashscreen:1.0.1")
+}
+
+// ✅ Added the modernized Kotlin compiler configuration here at the root level
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }

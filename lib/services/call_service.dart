@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:agora_rtc_engine/agora_rtc_engine.dart';
@@ -8,7 +7,6 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:ascon_mobile/services/api_client.dart';
 import 'package:audio_session/audio_session.dart';
 
-// ✅ Added volumeChanged to trigger instant UI rebuilds for neon borders
 enum CallEvent { ringing, connected, callEnded, error, userJoined, userOffline, volumeChanged }
 
 class CallService with WidgetsBindingObserver {
@@ -77,11 +75,9 @@ class CallService with WidgetsBindingObserver {
           debugPrint("❌ Agora Error: $err - $msg");
           _callEventController.add(CallEvent.error);
         },
-        // ✅ Tracks who is speaking to light up their neon border
         onAudioVolumeIndication: (RtcConnection connection, List<AudioVolumeInfo> speakers, int speakerNumber, int totalVolume) {
           Set<int> currentSpeakers = {};
           for (var speaker in speakers) {
-            // Lowered threshold to 3 to catch subtle speaking accurately
             if (speaker.volume != null && speaker.volume! > 3) {
               currentSpeakers.add(speaker.uid ?? 0);
             }
@@ -93,12 +89,9 @@ class CallService with WidgetsBindingObserver {
     );
 
     await _engine.enableAudio();
-    
-    // ✅ Tells Agora to report volume levels every 200ms
     await _engine.enableAudioVolumeIndication(interval: 200, smooth: 3, reportVad: true);
     
     _isInitialized = true;
-
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -200,7 +193,13 @@ class CallService with WidgetsBindingObserver {
     if (!_isInitialized) return;
 
     try {
-      if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS)) {
+      // ✅ FIX: Replaced `Platform` class with Flutter's web-safe `defaultTargetPlatform`
+      final bool isMobile = !kIsWeb && 
+          (defaultTargetPlatform == TargetPlatform.android || 
+           defaultTargetPlatform == TargetPlatform.iOS || 
+           defaultTargetPlatform == TargetPlatform.macOS);
+
+      if (!isMobile) {
         if (route == 'Speaker') {
           await _engine.setEnableSpeakerphone(true);
         } else {

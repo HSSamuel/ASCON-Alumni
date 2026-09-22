@@ -85,6 +85,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 
   if (type == 'incoming_call' || type == 'call_offer' || type == 'video_call') {
+    // ✅ FIX: Properly formatted CallKitParams for v3.x syntax
     CallKitParams callKitParams = CallKitParams(
       id: message.data['channelName'] ?? "call_${DateTime.now().millisecondsSinceEpoch}", 
       nameCaller: message.data['callerName'] ?? 'Alumni User',
@@ -92,8 +93,6 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       avatar: message.data['callerAvatar'] ?? '',
       handle: 'Incoming Call',
       type: (message.data['isVideoCall'] == "true" || type == 'video_call') ? 1 : 0,
-      textAccept: 'Accept',
-      textDecline: 'Decline',
       missedCallNotification: const NotificationParams(
         showNotification: true,
         isShowCallback: false,
@@ -112,6 +111,8 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         ringtonePath: 'system_ringtone_default',
         backgroundColor: '#0F3621',
         actionColor: '#4CAF50',
+        textAccept: 'Accept', // ✅ Moved from root
+        textDecline: 'Decline', // ✅ Moved from root
       ),
       ios: const IOSParams(
         iconName: 'CallKitIcon',
@@ -368,8 +369,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     try {
       final activeCalls = await FlutterCallkitIncoming.activeCalls();
       if (activeCalls is List && activeCalls.isNotEmpty) {
-        final call = activeCalls[0];
-        final data = call['extra'];
+        
+        // ✅ FIX: Cast to dynamic to bypass Web Stub compilation errors, and use dot notation
+        final dynamic call = activeCalls[0];
+        final dynamic data = call.extra;
         
         if (data == null) return;
 
@@ -377,13 +380,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
         if (currentPath == '/') {
           pendingDeepLink = {
-            'type': call['type'] == 1 ? 'video_call' : 'incoming_call',
-            'callerName': call['nameCaller'] ?? "Alumni User",
+            'type': call.type == 1 ? 'video_call' : 'incoming_call',
+            'callerName': call.nameCaller ?? "Alumni User",
             'callerId': data['callerId'] ?? "",
-            'channelName': data['channelName'] ?? call['id'] ?? "",
-            'callerAvatar': data['callerAvatar'] ?? call['avatar'] ?? "",
+            'channelName': data['channelName'] ?? call.id ?? "",
+            'callerAvatar': data['callerAvatar'] ?? call.avatar ?? "",
             'isGroupCall': data['isGroupCall'] == 'true' || data['isGroupCall'] == true,
-            'isVideoCall': call['type'] == 1,
+            'isVideoCall': call.type == 1,
           };
           return;
         }
@@ -392,11 +395,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         _isNavigatingToCall = true;
         appRouter.push('/call', extra: {
           'isGroupCall': data['isGroupCall'] == 'true' || data['isGroupCall'] == true,
-          'isVideoCall': call['type'] == 1,
-          'remoteName': call['nameCaller'] ?? "Alumni User",
+          'isVideoCall': call.type == 1,
+          'remoteName': call.nameCaller ?? "Alumni User",
           'remoteId': data['callerId'] ?? "",
-          'channelName': data['channelName'] ?? call['id'] ?? "",
-          'remoteAvatar': data['callerAvatar'] ?? call['avatar'] ?? "",
+          'channelName': data['channelName'] ?? call.id ?? "",
+          'remoteAvatar': data['callerAvatar'] ?? call.avatar ?? "",
           'isIncoming': true,
           'autoAccept': true,
         }).then((_) => _isNavigatingToCall = false);
@@ -499,10 +502,14 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   void _listenForCallKitEvents() {
     if (kIsWeb) return;
-    FlutterCallkitIncoming.onEvent.listen((event) async { 
-      switch (event!.event) {
-        case Event.actionCallAccept:
-          final data = event.body;
+    // ✅ FIX: Use dynamic dispatch to bypass Web stub compilation failures
+    FlutterCallkitIncoming.onEvent.listen((dynamic eventObj) async { 
+      if (eventObj == null) return;
+      
+      final String eventName = eventObj.event.toString();
+
+      if (eventName.contains('actionCallAccept')) {
+          final dynamic data = eventObj.body;
           String channelName = data['extra']?['channelName'] ?? data['id'] ?? "";
           String callerId = data['extra']?['callerId'] ?? "";
           String callerAvatar = data['extra']?['callerAvatar'] ?? data['avatar'] ?? ""; 
@@ -544,14 +551,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             'currentUserName': currentUserName,
             'currentUserAvatar': currentUserAvatar,
           }).then((_) => _isNavigatingToCall = false);
-          break;
           
-        case Event.actionCallDecline:
+      } else if (eventName.contains('actionCallDecline')) {
           SocketService().socket?.emit('reject_call', {'reason': 'user_busy'});
-          break;
-          
-        default:
-          break;
       }
     });
   }
@@ -619,7 +621,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       barrierColor: Colors.black45,
       transitionDuration: const Duration(milliseconds: 400),
       pageBuilder: (context, anim1, anim2) {
-        // ✅ Detect screen width for responsiveness
         final screenWidth = MediaQuery.of(context).size.width;
         final isSmallScreen = screenWidth < 400;
 
@@ -629,7 +630,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             child: Material(
               color: Colors.transparent,
               child: Container(
-                // ✅ Reduced margins and padding for small screens
                 margin: EdgeInsets.only(top: 16, left: isSmallScreen ? 8 : 16, right: isSmallScreen ? 8 : 16),
                 padding: EdgeInsets.all(isSmallScreen ? 12 : 16),
                 constraints: const BoxConstraints(maxWidth: 500),
@@ -647,7 +647,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                 child: Row(
                   children: [
                     CircleAvatar(
-                      // ✅ Shrunk avatar size on mobile
                       radius: isSmallScreen ? 20 : 26,
                       backgroundColor: Colors.grey[200],
                       backgroundImage: (callArgs['remoteAvatar'] != null && callArgs['remoteAvatar'].toString().isNotEmpty && !callArgs['remoteAvatar'].toString().contains('default-user')) 
@@ -665,7 +664,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                         children: [
                           Text(
                             callArgs['remoteName'], 
-                            // ✅ Reduced title font size and added text overflow protection
                             style: TextStyle(fontWeight: FontWeight.bold, fontSize: isSmallScreen ? 14 : 17),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -673,7 +671,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                           SizedBox(height: isSmallScreen ? 2 : 4),
                           Text(
                             callArgs['isVideoCall'] ? "Incoming Video Call..." : "Incoming Voice Call...", 
-                            // ✅ Reduced subtitle font size
                             style: TextStyle(color: Theme.of(context).primaryColor, fontSize: isSmallScreen ? 11 : 13, fontWeight: FontWeight.w600),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -691,7 +688,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                         });
                       },
                       child: Container(
-                        // ✅ Reduced reject button padding and icon size
                         padding: EdgeInsets.all(isSmallScreen ? 10 : 14),
                         decoration: const BoxDecoration(color: Colors.redAccent, shape: BoxShape.circle),
                         child: Icon(Icons.call_end, color: Colors.white, size: isSmallScreen ? 18 : 22),
@@ -704,7 +700,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                         appRouter.push('/call', extra: callArgs);
                       },
                       child: Container(
-                        // ✅ Reduced accept button padding and icon size
                         padding: EdgeInsets.all(isSmallScreen ? 10 : 14),
                         decoration: const BoxDecoration(color: Color(0xFF4CAF50), shape: BoxShape.circle),
                         child: Icon(callArgs['isVideoCall'] ? Icons.videocam : Icons.call, color: Colors.white, size: isSmallScreen ? 18 : 22),
@@ -741,7 +736,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           theme: AppTheme.lightTheme,
           darkTheme: AppTheme.darkTheme,
           themeMode: currentMode,
-          // ⚠️ NOTE: The builder wraps the app, meaning the banner is above the Navigator.
           builder: (context, child) {
             return WebDownloadBanner(
               child: child ?? const SizedBox.shrink(),

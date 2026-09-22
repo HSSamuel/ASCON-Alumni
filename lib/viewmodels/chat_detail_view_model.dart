@@ -147,15 +147,15 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
       _socket.socket?.emit('leave_room', state.conversationId);
     }
     
-    _socket.socket?.off('connect');
-    _socket.socket?.off('reconnect');
-    _socket.socket?.off('new_message');
-    _socket.socket?.off('messages_read'); 
-    _socket.socket?.off('messages_deleted_bulk');
-    _socket.socket?.off('typing_start');
-    _socket.socket?.off('typing_stop');
-    _socket.socket?.off('removed_from_group');
-    _socket.socket?.off('message_reaction_update'); 
+    // ✅ FIX: Named tear-offs to prevent globally disabling socket events
+    _socket.socket?.off('connect', _onConnect);
+    _socket.socket?.off('reconnect', _onReconnect);
+    _socket.socket?.off('new_message', _onNewMessage);
+    _socket.socket?.off('message_reaction_update', _onMessageReactionUpdate); 
+    _socket.socket?.off('typing_start', _onTypingStart);
+    _socket.socket?.off('typing_stop', _onTypingStop);
+    _socket.socket?.off('messages_deleted_bulk', _onMessagesDeletedBulk);
+    _socket.socket?.off('removed_from_group', _onRemovedFromGroup);
     
     super.dispose();
   }
@@ -356,10 +356,10 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
     try {
       await _api.put('/api/chat/message/$messageId', {'text': newText});
       if (!mounted) return true;
+      // ✅ FIX: Use .copyWith to enforce Riverpod strict immutability
       final updated = state.messages.map((m) {
         if (m.id == messageId) {
-          m.text = newText;
-          m.isEdited = true;
+          return m.copyWith(text: newText, isEdited: true);
         }
         return m;
       }).toList();
@@ -374,10 +374,10 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
     try {
       if (mounted) {
         if (deleteForEveryone) {
+          // ✅ FIX: Use .copyWith to enforce Riverpod strict immutability
           final updated = state.messages.map((m) {
             if (ids.contains(m.id)) {
-              m.isDeleted = true;
-              m.text = "🚫 This message was deleted";
+              return m.copyWith(isDeleted: true, text: "🚫 This message was deleted");
             }
             return m;
           }).toList();
@@ -401,10 +401,10 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
   void sendReaction(String messageId, String emoji) {
     final updated = state.messages.map((m) {
       if (m.id == messageId) {
-        final existingReactions = List<dynamic>.from(m.reactions ?? []);
+        final existingReactions = List<dynamic>.from(m.reactions);
         existingReactions.removeWhere((r) => r['userId'] == state.myUserId);
         existingReactions.add({'userId': state.myUserId, 'emoji': emoji});
-        m.reactions = existingReactions; 
+        return m.copyWith(reactions: existingReactions); // ✅ Fix
       }
       return m;
     }).toList();
@@ -550,7 +550,8 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
 
   void _markMessageError(String tempId) {
     if (!mounted) return;
-    final updated = state.messages.map((m) => m.id == tempId ? (m..status = MessageStatus.error) : m).toList();
+    // ✅ FIX: Use .copyWith to enforce Riverpod strict immutability
+    final updated = state.messages.map((m) => m.id == tempId ? m.copyWith(status: MessageStatus.error) : m).toList();
     final newProgressMap = Map<String, double>.from(state.uploadProgresses)..remove(tempId);
     state = state.copyWith(messages: List.from(updated), uploadProgresses: newProgressMap);
   }
@@ -572,10 +573,10 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
         'readerId': state.myUserId
       });
 
+      // ✅ FIX: Immutability preservation
       final updated = state.messages.map((m) {
         if (unreadIds.contains(m.id)) {
-          m.isRead = true;
-          m.status = MessageStatus.read;
+          return m.copyWith(isRead: true, status: MessageStatus.read);
         }
         return m;
       }).toList();
@@ -583,55 +584,100 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
     }
   }
 
+  // ✅ FIX: Safe tear-offs to prevent globally disabling socket events
+  void _onConnect(dynamic data) { if (mounted) refreshMessages(); }
+  void _onReconnect(dynamic data) { if (mounted) refreshMessages(); }
+  
+  void _onNewMessage(dynamic data) {
+    if (!mounted) return;
+    if (data['conversationId'] == state.conversationId) {
+      try {
+        final newMessage = ChatMessage.fromJson(data['message']);
+        if (newMessage.senderId == state.myUserId) return; 
+        if (state.messages.any((m) => m.id == newMessage.id)) return;
+
+        _typingExpiryTimer?.cancel();
+        state = state.copyWith(
+          messages: [...state.messages, newMessage],
+          isPeerTyping: false 
+        );
+        
+        markUnreadAsRead();
+      } catch (e) {
+        debugPrint("Error parsing incoming message: $e");
+      }
+    }
+  }
+
+  void _onMessageReactionUpdate(dynamic data) {
+    if (!mounted) return;
+    if (data['conversationId'] == state.conversationId) {
+      final msgId = data['messageId'];
+      final reactions = List<dynamic>.from(data['reactions']);
+
+      final updated = state.messages.map((m) {
+        if (m.id == msgId) {
+          return m.copyWith(reactions: reactions); 
+        }
+        return m;
+      }).toList();
+      
+      state = state.copyWith(messages: List.from(updated));
+    }
+  }
+
+  void _onTypingStart(dynamic data) {
+    if (mounted && data['conversationId'] == state.conversationId && data['senderId'] != state.myUserId) {
+      _typingExpiryTimer?.cancel();
+      state = state.copyWith(isPeerTyping: true);
+      _typingExpiryTimer = Timer(const Duration(seconds: 5), () {
+        if (mounted) state = state.copyWith(isPeerTyping: false);
+      });
+    }
+  }
+
+  void _onTypingStop(dynamic data) {
+    if (mounted && data['conversationId'] == state.conversationId && data['senderId'] != state.myUserId) {
+      _typingExpiryTimer?.cancel();
+      state = state.copyWith(isPeerTyping: false);
+    }
+  }
+
+  void _onMessagesDeletedBulk(dynamic data) {
+    if (mounted && data['conversationId'] == state.conversationId) {
+      List<dynamic> ids = data['messageIds'];
+      bool isHardDelete = data['isHardDelete'] == true;
+
+      if (isHardDelete) {
+         final updated = state.messages.map((m) {
+           if (ids.contains(m.id)) {
+             return m.copyWith(isDeleted: true, text: "🚫 This message was deleted");
+           }
+           return m;
+         }).toList();
+         state = state.copyWith(messages: List.from(updated));
+      } else {
+         final updated = state.messages.where((m) => !ids.contains(m.id)).toList();
+         state = state.copyWith(messages: List.from(updated));
+      }
+    }
+  }
+
+  void _onRemovedFromGroup(dynamic data) {
+    if (mounted && isGroup && groupId == data['groupId']) {
+      state = state.copyWith(isKicked: true);
+    }
+  }
+
   void _setupSocketListeners() {
     final socket = _socket.socket;
     if (socket == null) return;
 
-    socket.on('connect', (_) {
-      if (mounted) refreshMessages();
-    });
-    
-    socket.on('reconnect', (_) {
-      if (mounted) refreshMessages();
-    });
-
-    socket.on('new_message', (data) {
-      if (!mounted) return;
-      if (data['conversationId'] == state.conversationId) {
-        try {
-          final newMessage = ChatMessage.fromJson(data['message']);
-          if (newMessage.senderId == state.myUserId) return; 
-          if (state.messages.any((m) => m.id == newMessage.id)) return;
-
-          _typingExpiryTimer?.cancel();
-          state = state.copyWith(
-            messages: [...state.messages, newMessage],
-            isPeerTyping: false 
-          );
-          
-          markUnreadAsRead();
-        } catch (e) {
-          debugPrint("Error parsing incoming message: $e");
-        }
-      }
-    });
-
-    socket.on('message_reaction_update', (data) {
-      if (!mounted) return;
-      if (data['conversationId'] == state.conversationId) {
-        final msgId = data['messageId'];
-        final reactions = List<dynamic>.from(data['reactions']);
-
-        final updated = state.messages.map((m) {
-          if (m.id == msgId) {
-            m.reactions = reactions; 
-          }
-          return m;
-        }).toList();
-        
-        state = state.copyWith(messages: List.from(updated));
-      }
-    });
+    // ✅ FIX: Register named listeners
+    socket.on('connect', _onConnect);
+    socket.on('reconnect', _onReconnect);
+    socket.on('new_message', _onNewMessage);
+    socket.on('message_reaction_update', _onMessageReactionUpdate);
 
     _messageStatusSubscription = _socket.messageStatusStream.listen((event) {
       if (!mounted) return;
@@ -642,8 +688,7 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
             final List<String> readIds = List<String>.from(data['messageIds']);
             final updated = state.messages.map((m) {
               if (readIds.contains(m.id)) {
-                m.isRead = true;
-                m.status = MessageStatus.read; 
+                return m.copyWith(isRead: true, status: MessageStatus.read); 
               }
               return m;
             }).toList();
@@ -655,7 +700,7 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
             final msgId = data['messageId'];
             final updated = state.messages.map((m) {
               if (m.id == msgId && m.status != MessageStatus.read) {
-                 m.status = MessageStatus.delivered; 
+                 return m.copyWith(status: MessageStatus.delivered); 
               }
               return m;
             }).toList();
@@ -664,51 +709,11 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
       }
     });
 
-    socket.on('typing_start', (data) {
-      if (mounted && data['conversationId'] == state.conversationId && data['senderId'] != state.myUserId) {
-        _typingExpiryTimer?.cancel();
-        state = state.copyWith(isPeerTyping: true);
-        _typingExpiryTimer = Timer(const Duration(seconds: 5), () {
-          if (mounted) state = state.copyWith(isPeerTyping: false);
-        });
-      }
-    });
-
-    socket.on('typing_stop', (data) {
-      if (mounted && data['conversationId'] == state.conversationId && data['senderId'] != state.myUserId) {
-        _typingExpiryTimer?.cancel();
-        state = state.copyWith(isPeerTyping: false);
-      }
-    });
-
-    socket.on('messages_deleted_bulk', (data) {
-      if (mounted && data['conversationId'] == state.conversationId) {
-        List<dynamic> ids = data['messageIds'];
-        bool isHardDelete = data['isHardDelete'] == true;
-
-        if (isHardDelete) {
-           final updated = state.messages.map((m) {
-             if (ids.contains(m.id)) {
-               m.isDeleted = true;
-               m.text = "🚫 This message was deleted";
-             }
-             return m;
-           }).toList();
-           state = state.copyWith(messages: List.from(updated));
-        } else {
-           final updated = state.messages.where((m) => !ids.contains(m.id)).toList();
-           state = state.copyWith(messages: List.from(updated));
-        }
-      }
-    });
-
-    socket.on('removed_from_group', (data) {
-      if (mounted && isGroup && groupId == data['groupId']) {
-        state = state.copyWith(isKicked: true);
-      }
-    });
+    socket.on('typing_start', _onTypingStart);
+    socket.on('typing_stop', _onTypingStop);
+    socket.on('messages_deleted_bulk', _onMessagesDeletedBulk);
+    socket.on('removed_from_group', _onRemovedFromGroup);
     
-    // ✅ FIX: Unified single source of truth for peer presence.
     if (!isGroup) {
       _statusSubscription = _socket.userStatusStream.listen((data) {
         if (!mounted) return;
@@ -767,6 +772,6 @@ final chatDetailProvider = StateNotifierProvider.family.autoDispose<ChatDetailNo
     isGroup: args.isGroup,
     groupId: args.groupId,
     conversationId: args.conversationId,
-    initialIsOnline: false, // Ensure defaults are overridden by backend fetch
+    initialIsOnline: false, 
   );
 });

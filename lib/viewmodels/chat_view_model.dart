@@ -75,17 +75,18 @@ class ChatNotifier extends StateNotifier<ChatState> {
   void dispose() {
     final socket = _socket.socket;
     if (socket != null && socket.connected) {
-      socket.off('new_message');
-      socket.off('messages_read');
-      socket.off('typing_start');
-      socket.off('typing_stop');
-      socket.off('connect');
-      socket.off('reconnect');
+      // ✅ FIX: Tear-offs used instead of parameterless .off()
+      socket.off('new_message', _onNewMessage);
+      socket.off('messages_read', _onMessagesRead);
+      socket.off('message_status_update', _onMessageStatusUpdate);
+      socket.off('typing_start', _onTypingStart);
+      socket.off('typing_stop', _onTypingStop);
+      socket.off('connect', _onConnect);
+      socket.off('reconnect', _onReconnect);
     }
     super.dispose();
   }
 
-  // ✅ PRE-EMPTIVE INJECTION: Read background pushes from Hive and inject instantly
   Future<void> _processPendingBackgroundChats() async {
     try {
       List<dynamic> pendingChats = _cacheBox.get('pending_background_chats', defaultValue: []);
@@ -109,7 +110,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
           }
         }
         await _cacheBox.put('pending_background_chats', []);
-        debugPrint("✅ Processed and cleared ${pendingChats.length} pending background chats.");
       }
     } catch (e) {
       debugPrint("Error processing background chats: $e");
@@ -135,7 +135,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
     bool isOffline = connectivityResult.contains(ConnectivityResult.none);
     
     if (isOffline) {
-      debugPrint("🚫 Offline. Relying entirely on chat cache.");
       if (mounted && state.isLoading) state = state.copyWith(isLoading: false);
       _processPendingBackgroundChats();
       return; 
@@ -161,7 +160,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
         if (mounted && state.isLoading) state = state.copyWith(isLoading: false);
       }
     } catch (e) {
-      debugPrint("⚠️ Chat Load Error: $e");
       if (mounted && state.isLoading) state = state.copyWith(isLoading: false);
     }
     
@@ -178,7 +176,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
           final other = _getOtherParticipant(mapC, state.myId);
           return other['isOnline'] == true;
         } catch (e) {
-          debugPrint("❌ Parser Error: $e");
           return false;
         }
     }).take(10).toList();
@@ -189,12 +186,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
       onlineUsers: online,
       isLoading: false
     );
-    
-    if (isFromCache) {
-       debugPrint("⚡ Loaded ${data.length} chats instantly from cache.");
-    } else {
-       debugPrint("✅ Background sync complete: ${data.length} chats.");
-    }
   }
 
   void searchConversations(String query) {
@@ -246,23 +237,12 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
   }
 
-  Future<void> downloadFile(String url, String fileName) async {
-    debugPrint("📥 Downloading $fileName from $url");
-  }
-
-  void _setupSocket() {
-    final socket = _socket.socket;
-    if (socket == null) return;
-
-    socket.on('connect', (_) { if (mounted) loadConversations(); });
-    socket.on('reconnect', (_) { if (mounted) loadConversations(); });
-
-    socket.on('new_message', (data) {
-      if (!mounted) return;
-      _handleIncomingMessage(data);
-    });
-
-    socket.on('messages_read', (data) {
+  // ✅ FIX: Defined handler methods to attach
+  void _onConnect(dynamic data) { if (mounted) loadConversations(); }
+  void _onReconnect(dynamic data) { if (mounted) loadConversations(); }
+  void _onNewMessage(dynamic data) { if (mounted) _handleIncomingMessage(data); }
+  
+  void _onMessagesRead(dynamic data) {
       if (!mounted) return;
       final convId = data['conversationId']?.toString();
       final readerId = data['readerId']?.toString(); 
@@ -291,9 +271,9 @@ class ChatNotifier extends StateNotifier<ChatState> {
         state = state.copyWith(conversations: updated, filteredConversations: updated);
         _cacheBox.put('chat_list_cache', jsonEncode(updated));
       }
-    });
+  }
 
-    socket.on('message_status_update', (data) {
+  void _onMessageStatusUpdate(dynamic data) {
       if (!mounted) return;
       final convId = data['chatId']?.toString(); 
       final status = data['status']; 
@@ -320,23 +300,36 @@ class ChatNotifier extends StateNotifier<ChatState> {
         state = state.copyWith(conversations: updated, filteredConversations: updated);
         _cacheBox.put('chat_list_cache', jsonEncode(updated));
       }
-    });
+  }
 
-    socket.on('typing_start', (data) {
+  void _onTypingStart(dynamic data) {
       if (mounted) {
         final newStatus = Map<String, bool>.from(state.typingStatus);
         newStatus[data['conversationId']] = true;
         state = state.copyWith(typingStatus: newStatus);
       }
-    });
+  }
 
-    socket.on('typing_stop', (data) {
+  void _onTypingStop(dynamic data) {
       if (mounted) {
         final newStatus = Map<String, bool>.from(state.typingStatus);
         newStatus[data['conversationId']] = false;
         state = state.copyWith(typingStatus: newStatus);
       }
-    });
+  }
+
+  void _setupSocket() {
+    final socket = _socket.socket;
+    if (socket == null) return;
+
+    // ✅ FIX: Use named tear-offs for safe cleanup
+    socket.on('connect', _onConnect);
+    socket.on('reconnect', _onReconnect);
+    socket.on('new_message', _onNewMessage);
+    socket.on('messages_read', _onMessagesRead);
+    socket.on('message_status_update', _onMessageStatusUpdate);
+    socket.on('typing_start', _onTypingStart);
+    socket.on('typing_stop', _onTypingStop);
   }
 
   void _handleIncomingMessage(dynamic data) {
@@ -360,7 +353,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
       state = state.copyWith(conversations: updated, filteredConversations: updated);
       _cacheBox.put('chat_list_cache', jsonEncode(updated));
     } else {
-      // ✅ ZERO-DELAY SOCKET INJECTION: Build the conversation shell dynamically instead of refetching
       final newConversationShell = {
         '_id': convId,
         'isGroup': data['message']?['isGroup'] ?? false,

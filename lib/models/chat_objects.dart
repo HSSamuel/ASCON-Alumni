@@ -6,18 +6,16 @@ class ChatMessage {
   final String id;
   final String senderId;
   final String? senderName; 
-  final String? senderProfilePic; // ✅ Capture Sender Image
+  final String? senderProfilePic; 
   String text; 
   final DateTime createdAt;
   
-  final String type; // 'text', 'image', 'audio', 'file', 'poll'
+  final String type; 
   final String? fileUrl;
   final String? fileName;
   
-  // Store file bytes for Web support
   final Uint8List? localBytes; 
   
-  // Reply Data
   final String? replyToId;
   final String? replyToText;
   final String? replyToSenderName;
@@ -28,7 +26,6 @@ class ChatMessage {
   bool isRead; 
   MessageStatus status; 
 
-  // ✅ NEW: Store Emoji Reactions
   List<dynamic> reactions;
 
   ChatMessage({
@@ -50,8 +47,53 @@ class ChatMessage {
     this.isEdited = false,
     this.isRead = false,
     this.status = MessageStatus.sent,
-    this.reactions = const [], // ✅ Initialize empty reactions by default
+    this.reactions = const [], 
   });
+
+  // ✅ ADDED: Immutable copy generator to solve Riverpod state breaches
+  ChatMessage copyWith({
+    String? id,
+    String? senderId,
+    String? senderName,
+    String? senderProfilePic,
+    String? text,
+    DateTime? createdAt,
+    String? type,
+    String? fileUrl,
+    String? fileName,
+    Uint8List? localBytes,
+    String? replyToId,
+    String? replyToText,
+    String? replyToSenderName,
+    String? replyToType,
+    bool? isDeleted,
+    bool? isEdited,
+    bool? isRead,
+    MessageStatus? status,
+    List<dynamic>? reactions,
+  }) {
+    return ChatMessage(
+      id: id ?? this.id,
+      senderId: senderId ?? this.senderId,
+      senderName: senderName ?? this.senderName,
+      senderProfilePic: senderProfilePic ?? this.senderProfilePic,
+      text: text ?? this.text,
+      createdAt: createdAt ?? this.createdAt,
+      type: type ?? this.type,
+      fileUrl: fileUrl ?? this.fileUrl,
+      fileName: fileName ?? this.fileName,
+      localBytes: localBytes ?? this.localBytes,
+      replyToId: replyToId ?? this.replyToId,
+      replyToText: replyToText ?? this.replyToText,
+      replyToSenderName: replyToSenderName ?? this.replyToSenderName,
+      replyToType: replyToType ?? this.replyToType,
+      isDeleted: isDeleted ?? this.isDeleted,
+      isEdited: isEdited ?? this.isEdited,
+      isRead: isRead ?? this.isRead,
+      status: status ?? this.status,
+      reactions: reactions ?? this.reactions,
+    );
+  }
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     String? rId;
@@ -76,7 +118,7 @@ class ChatMessage {
       id: json['_id'] ?? DateTime.now().millisecondsSinceEpoch.toString(),
       senderId: (json['sender'] is Map) ? json['sender']['_id'] : json['sender'] ?? '',
       senderName: (json['sender'] is Map) ? json['sender']['fullName'] : null,
-      senderProfilePic: (json['sender'] is Map) ? json['sender']['profilePicture'] : null, // ✅ PARSE PIC
+      senderProfilePic: (json['sender'] is Map) ? json['sender']['profilePicture'] : null, 
       text: json['text'] ?? '',
       createdAt: DateTime.tryParse(json['createdAt'].toString()) ?? DateTime.now(),
       type: json['type'] ?? 'text',
@@ -90,12 +132,10 @@ class ChatMessage {
       isEdited: json['isEdited'] ?? false,
       isRead: json['isRead'] ?? false,
       status: _parseStatus(json['status'], json['isRead']), 
-      // ✅ Parse reactions array from JSON safely
       reactions: json['reactions'] != null ? List<dynamic>.from(json['reactions']) : [],
     );
   }
 
-  // ✅ Helper to parse status string to enum
   static MessageStatus _parseStatus(String? status, bool? isRead) {
     if (isRead == true || status == 'read') return MessageStatus.read;
     switch (status) {
@@ -126,7 +166,7 @@ class ChatMessage {
       'isEdited': isEdited,
       'isRead': isRead,
       'status': status.name,
-      'reactions': reactions, // ✅ Convert to JSON
+      'reactions': reactions, 
     };
   }
 }
@@ -139,7 +179,6 @@ class ChatConversation {
   final String lastMessage;
   final DateTime lastMessageTime;
   
-  // Group Support
   final bool isGroup;
   final String? groupId; 
 

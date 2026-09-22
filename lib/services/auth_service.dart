@@ -139,9 +139,6 @@ class AuthService {
     }
   }
 
-  // =======================================================================
-  // 🚀 WEB-SAFE REGISTER METHOD (Uses Bytes instead of File paths)
-  // =======================================================================
   Future<Map<String, dynamic>> register({
     required String fullName,
     required String email,
@@ -153,8 +150,8 @@ class AuthService {
     String? organization,
     String? bio,
     String? googleToken,
-    Uint8List? profileImageBytes, // ✅ Accept raw bytes instead of a File object
-    String? profileImageName,     // ✅ Require the file name
+    Uint8List? profileImageBytes, 
+    String? profileImageName,     
   }) async {
     try {
       final String? fcmToken = await _getFcmToken();
@@ -175,7 +172,6 @@ class AuthService {
       if (googleToken != null) request.fields['googleToken'] = googleToken;
       if (fcmToken != null) request.fields['fcmToken'] = fcmToken;
 
-      // ✅ Upload purely via bytes (100% Web safe)
       if (profileImageBytes != null && profileImageName != null) {
         request.files.add(
           http.MultipartFile.fromBytes(
@@ -306,27 +302,26 @@ class AuthService {
       );
 
       if (result.statusCode == 200) {
-  final body = jsonDecode(result.body);
-  final newToken = body['token'];
-  final newRefreshToken = body['refreshToken']; // Add this
+        final body = jsonDecode(result.body);
+        final newToken = body['token'];
+        final newRefreshToken = body['refreshToken']; 
 
-  if (newToken != null && newToken.isNotEmpty) {
-    _tokenCache = newToken;
-    await _secureStorage.write(key: 'auth_token', value: newToken);
-    
-    // ✅ Add this to save the newly rotated refresh token
-    if (newRefreshToken != null) {
-      await _secureStorage.write(key: 'refresh_token', value: newRefreshToken);
-    }
-    
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('bg_auth_token', newToken);
+        if (newToken != null && newToken.isNotEmpty) {
+          _tokenCache = newToken;
+          await _secureStorage.write(key: 'auth_token', value: newToken);
+          
+          if (newRefreshToken != null) {
+            await _secureStorage.write(key: 'refresh_token', value: newRefreshToken);
+          }
+          
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('bg_auth_token', newToken);
 
-    _api.setAuthToken(newToken);
-    _refreshCompleter?.complete(newToken);
-    return newToken;
-  }
-}
+          _api.setAuthToken(newToken);
+          _refreshCompleter?.complete(newToken);
+          return newToken;
+        }
+      }
       else if (result.statusCode == 401 || result.statusCode == 403 || result.statusCode == 400) {
         
         bool isGenuineRejection = false;
@@ -397,7 +392,6 @@ class AuthService {
 
       await _secureStorage.write(key: 'auth_token', value: token);
       
-      // ✅ ADDED: Save background-safe token for FlutterLocalNotifications background isolate
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('bg_auth_token', token);
 
@@ -438,10 +432,8 @@ class AuthService {
         if (token != null) {
           await _secureStorage.write(key: 'auth_token', value: token);
           
-          // Re-sync background token just in case
           await prefs.setString('bg_auth_token', token);
-          
-          await prefs.remove('auth_token'); // Clean up old insecure implementation if it exists
+          await prefs.remove('auth_token'); 
         }
       }
 
@@ -481,7 +473,11 @@ class AuthService {
         if (userId != null) {
           await http.post(
             Uri.parse('${AppConfig.baseUrl}/api/auth/logout'),
-            headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${_tokenCache ?? ""}'},
+            // ✅ FIX: Use expected 'auth-token' header 
+            headers: {
+              'Content-Type': 'application/json', 
+              'auth-token': _tokenCache ?? ""
+            },
             body: jsonEncode({
               'userId': userId,
               'fcmToken': fcmToken ?? "",

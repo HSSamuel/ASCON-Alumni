@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -49,16 +48,17 @@ class DataService {
     }
   }
 
-  // ✅ FIX: Safely route out of the app using AuthService and go_router
   Future<void> _forceLogout({String message = "Session expired."}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.clear(); 
+      // ✅ FIX: Only wipe the specific tokens so we don't destroy notification prompt flags
+      await prefs.remove('bg_auth_token');
+      await prefs.remove('auth_token');
+      await prefs.remove('user_name');
+      await prefs.remove('alumni_id');
       
-      // Delegate to AuthService to handle all cache clearing and go_router redirection
       await AuthService().logout(clearBiometrics: false);
       
-      // Show the snackbar using the global navigatorKey context
       final context = navigatorKey.currentContext;
       if (context != null && context.mounted) {
         Future.delayed(const Duration(milliseconds: 500), () {

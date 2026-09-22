@@ -19,8 +19,6 @@ class _ActivePollCardState extends State<ActivePollCard> with SingleTickerProvid
   bool _isLoading = true;
   String? _myUserId;
   bool _hasVoted = false;
-  
-  // ✅ NEW: Collapsible State
   bool _isExpanded = true;
 
   @override
@@ -30,42 +28,59 @@ class _ActivePollCardState extends State<ActivePollCard> with SingleTickerProvid
     _setupSocketListeners();
   }
 
+  // ✅ FIX: Clean up socket listeners when the card scrolls out of view
+  @override
+  void dispose() {
+    final socket = SocketService().socket;
+    if (socket != null) {
+      socket.off('poll_created', _onPollCreated);
+      socket.off('poll_updated', _onPollUpdated);
+      socket.off('poll_deleted', _onPollDeleted);
+    }
+    super.dispose();
+  }
+
+  void _onPollCreated(dynamic data) {
+    if (!mounted) return;
+    final newPoll = data['poll'];
+    if (widget.groupId != null && newPoll['group'] == widget.groupId) {
+      setState(() {
+        _poll = newPoll;
+        _hasVoted = false;
+        _isExpanded = true; 
+      });
+    }
+  }
+
+  void _onPollUpdated(dynamic data) {
+    if (!mounted) return;
+    if (_poll != null && data['pollId'] == _poll!['_id']) {
+      setState(() {
+        _poll = data['updatedPoll'];
+        if (_poll != null && _myUserId != null) {
+          final List votedUsers = _poll!['votedUsers'] ?? [];
+          _hasVoted = votedUsers.contains(_myUserId);
+        }
+      });
+    }
+  }
+
+  void _onPollDeleted(dynamic data) {
+    if (!mounted) return;
+    if (_poll != null && data['pollId'] == _poll!['_id']) {
+      setState(() => _poll = null);
+      _loadPoll(); 
+    }
+  }
+
   void _setupSocketListeners() {
     final socket = SocketService().socket;
     if (socket == null) return;
-
-    socket.on('poll_created', (data) {
-      if (!mounted) return;
-      final newPoll = data['poll'];
-      if (widget.groupId != null && newPoll['group'] == widget.groupId) {
-        setState(() {
-          _poll = newPoll;
-          _hasVoted = false;
-          _isExpanded = true; // Auto-expand new polls
-        });
-      }
-    });
-
-    socket.on('poll_updated', (data) {
-      if (!mounted) return;
-      if (_poll != null && data['pollId'] == _poll!['_id']) {
-        setState(() {
-          _poll = data['updatedPoll'];
-          if (_poll != null && _myUserId != null) {
-            final List votedUsers = _poll!['votedUsers'] ?? [];
-            _hasVoted = votedUsers.contains(_myUserId);
-          }
-        });
-      }
-    });
-
-    socket.on('poll_deleted', (data) {
-      if (!mounted) return;
-      if (_poll != null && data['pollId'] == _poll!['_id']) {
-        setState(() => _poll = null);
-        _loadPoll(); 
-      }
-    });
+    
+    // ✅ FIX: Utilize safe tear-offs
+    socket.on('poll_created', _onPollCreated);
+    socket.on('poll_updated', _onPollUpdated);
+    socket.on('poll_deleted', _onPollDeleted);
   }
 
   Future<void> _loadPoll() async {
@@ -88,7 +103,7 @@ class _ActivePollCardState extends State<ActivePollCard> with SingleTickerProvid
           final List votedUsers = _poll!['votedUsers'] ?? [];
           if (votedUsers.contains(_myUserId)) {
             _hasVoted = true;
-            _isExpanded = false; // ✅ Auto-collapse if already voted
+            _isExpanded = false; 
           }
         }
       });
@@ -110,7 +125,6 @@ class _ActivePollCardState extends State<ActivePollCard> with SingleTickerProvid
     
     await DataService().votePoll(_poll!['_id'], optionId);
 
-    // ✅ UX IMPROVEMENT: Auto-collapse after voting to clear space
     Future.delayed(const Duration(milliseconds: 800), () {
       if (mounted) {
         setState(() => _isExpanded = false);
@@ -192,7 +206,6 @@ class _ActivePollCardState extends State<ActivePollCard> with SingleTickerProvid
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 1. PINNED HEADER (Always Visible)
           InkWell(
             onTap: () => setState(() => _isExpanded = !_isExpanded),
             child: Row(
@@ -201,7 +214,7 @@ class _ActivePollCardState extends State<ActivePollCard> with SingleTickerProvid
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    _isExpanded ? "Active Poll" : question, // Show question in header if collapsed
+                    _isExpanded ? "Active Poll" : question, 
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.lato(
@@ -232,7 +245,6 @@ class _ActivePollCardState extends State<ActivePollCard> with SingleTickerProvid
             ),
           ),
 
-          // 2. EXPANDABLE CONTENT
           if (_isExpanded) ...[
             const SizedBox(height: 12),
             Text(question, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),

@@ -16,11 +16,21 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
   final List<TextEditingController> _optionCtrls = [
     TextEditingController(),
     TextEditingController()
-  ]; // Start with 2 options
+  ]; 
 
   int _durationDays = 7;
   bool _isPosting = false;
   final ApiClient _api = ApiClient();
+
+  // ✅ FIX: Clean up controllers to prevent memory leaks
+  @override
+  void dispose() {
+    _questionCtrl.dispose();
+    for (var controller in _optionCtrls) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
 
   void _addOption() {
     if (_optionCtrls.length < 5) {
@@ -37,19 +47,18 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
   void _removeOption(int index) {
     if (_optionCtrls.length > 2) {
       setState(() {
-        _optionCtrls.removeAt(index);
+        final ctrl = _optionCtrls.removeAt(index);
+        ctrl.dispose(); // Clean up removed options
       });
     }
   }
 
   Future<void> _submitPoll() async {
-    // 1. Validate
     if (_questionCtrl.text.trim().isEmpty) {
       _showError("Please enter a question.");
       return;
     }
 
-    // Filter out empty options
     final validOptions = _optionCtrls
         .map((c) => c.text.trim())
         .where((t) => t.isNotEmpty)
@@ -60,11 +69,9 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
       return;
     }
 
-    // 2. Loading State
     setState(() => _isPosting = true);
 
     try {
-      // 3. API Call
       final expiresAt = DateTime.now().add(Duration(days: _durationDays)).toIso8601String();
       
       final result = await _api.post('/api/polls', {
@@ -76,7 +83,7 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
 
       if (result['success'] == true) {
         if (mounted) {
-          Navigator.pop(context); // Close Sheet
+          Navigator.pop(context); 
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text("Poll Created Successfully! 📊"), backgroundColor: Colors.green)
           );
@@ -119,7 +126,6 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // HEADER
           Row(
             children: [
               Container(
@@ -145,13 +151,11 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
           ),
           const SizedBox(height: 20),
 
-          // SCROLLABLE FORM
           Flexible(
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // QUESTION INPUT
                   Text("Question", style: GoogleFonts.lato(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.grey)),
                   const SizedBox(height: 8),
                   TextField(
@@ -170,7 +174,6 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
                   ),
                   const SizedBox(height: 20),
 
-                  // OPTIONS LIST
                   Text("Options", style: GoogleFonts.lato(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.grey)),
                   const SizedBox(height: 8),
                   ...List.generate(_optionCtrls.length, (index) {
@@ -203,7 +206,6 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
                     );
                   }),
 
-                  // ADD OPTION BUTTON
                   if (_optionCtrls.length < 5)
                     TextButton.icon(
                       onPressed: _addOption,
@@ -217,7 +219,6 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
                   
                   const Divider(height: 30),
 
-                  // SETTINGS
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -245,7 +246,6 @@ class _PollCreationSheetState extends State<PollCreationSheet> {
 
           const SizedBox(height: 20),
 
-          // CREATE BUTTON
           SizedBox(
             width: double.infinity,
             height: 50,
