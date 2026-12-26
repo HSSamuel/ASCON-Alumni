@@ -535,11 +535,9 @@ class _ExpandableMarkdownTextState extends State<ExpandableMarkdownText> {
             .replaceAll(RegExp(r'^\s*#+\s+', multiLine: true), '') // Removes header hashtags
             .replaceAll(RegExp(r'^\s*[-*]\s+', multiLine: true), ''); // Removes bullet points only at line starts
 
-        final span = TextSpan(
-          text: plainText, 
-          style: const TextStyle(fontSize: 13.5, height: 1.4)
-        );
-        
+        final bodyStyle = AppFonts.bodyCopy(color: widget.textColor);
+        final span = TextSpan(text: plainText, style: bodyStyle);
+
         final tp = TextPainter(
           text: span,
           maxLines: widget.maxLines,
@@ -555,42 +553,43 @@ class _ExpandableMarkdownTextState extends State<ExpandableMarkdownText> {
           tp.dispose();
         }
 
+        Widget buildMarkdown() => MarkdownBody(
+              selectable: true,
+              data: widget.text,
+              imageBuilder: (_, __, ___) => const SizedBox.shrink(),
+              styleSheet: MarkdownStyleSheet(
+                p: bodyStyle,
+                listBullet: bodyStyle,
+                a: bodyStyle.copyWith(
+                  color: Colors.blue,
+                  decoration: TextDecoration.underline,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              onTapLink: (text, href, title) async {
+                try {
+                  final uri = href != null ? Uri.tryParse(href) : null;
+                  if (uri != null &&
+                      const {'http', 'https', 'mailto', 'tel'}
+                          .contains(uri.scheme) &&
+                      await canLaunchUrl(uri)) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  }
+                } catch (_) {}
+              },
+            );
+
         if (didExceed) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               _isExpanded
-                  ? MarkdownBody(
-                      selectable: true,
-                      data: widget.text,
-                      imageBuilder: (_, __, ___) => const SizedBox.shrink(),
-                      styleSheet: MarkdownStyleSheet(
-                        p: TextStyle(fontSize: 13.5, color: widget.textColor, height: 1.4, letterSpacing: 0),
-                        listBullet: TextStyle(color: widget.textColor, fontSize: 13.5, height: 1.4),
-                        a: const TextStyle(color: Colors.blue, decoration: TextDecoration.underline, fontWeight: FontWeight.w500, fontSize: 13.5),
-                      ),
-                      onTapLink: (text, href, title) async {
-                        try {
-                          final uri = href != null ? Uri.tryParse(href) : null;
-                          if (uri != null &&
-                              const {'http', 'https', 'mailto', 'tel'}
-                                  .contains(uri.scheme) &&
-                              await canLaunchUrl(uri)) {
-                            await launchUrl(uri,
-                                mode: LaunchMode.externalApplication);
-                          }
-                        } catch (_) {}
-                      },
-                    )
+                  ? buildMarkdown()
                   : Text(
                       plainText,
                       maxLines: widget.maxLines,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 13.5,
-                          color: widget.textColor,
-                          height: 1.4,
-                          letterSpacing: 0),
+                      style: bodyStyle,
                     ),
               const SizedBox(height: 4),
               GestureDetector(
@@ -601,40 +600,18 @@ class _ExpandableMarkdownTextState extends State<ExpandableMarkdownText> {
                 },
                 child: Text(
                   _isExpanded ? "Show less" : "more",
-                  style: TextStyle(
+                  style: bodyStyle.copyWith(
                     color: Theme.of(context).brightness == Brightness.dark
                         ? Colors.green[300]
                         : Theme.of(context).primaryColor,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
             ],
           );
         } else {
-          // The text naturally fits in 3 lines, just show standard markdown
-          return MarkdownBody(
-            selectable: true,
-            data: widget.text,
-            imageBuilder: (_, __, ___) => const SizedBox.shrink(),
-            styleSheet: MarkdownStyleSheet(
-              p: TextStyle(fontSize: 13.5, color: widget.textColor, height: 1.4, letterSpacing: 0),
-              listBullet: TextStyle(color: widget.textColor, fontSize: 13.5, height: 1.4),
-              a: const TextStyle(color: Colors.blue, decoration: TextDecoration.underline, fontWeight: FontWeight.w500, fontSize: 13.5),
-            ),
-            onTapLink: (text, href, title) async {
-              try {
-                final uri = href != null ? Uri.tryParse(href) : null;
-                if (uri != null &&
-                    const {'http', 'https', 'mailto', 'tel'}
-                        .contains(uri.scheme) &&
-                    await canLaunchUrl(uri)) {
-                  await launchUrl(uri, mode: LaunchMode.externalApplication);
-                }
-              } catch (_) {}
-            },
-          );
+          return buildMarkdown();
         }
       },
     );

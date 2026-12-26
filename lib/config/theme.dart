@@ -1,10 +1,53 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
-/// Centralized typography system for ASCON Alumni.
-/// - Display / Headings: Plus Jakarta Sans
-/// - Body / UI / Chat: Inter
+/// Centralized native system typography for ASCON Alumni.
+/// Uses the OS default UI font (Roboto on Android, SF Pro on iOS, system-ui on Web)
+/// with LinkedIn-inspired editorial sizing (20 / 16 / 14 / 12) and contrast.
 class AppFonts {
+  static TextStyle _buildNative({
+    TextStyle? textStyle,
+    Color? color,
+    Color? backgroundColor,
+    double? fontSize,
+    FontWeight? fontWeight,
+    FontStyle? fontStyle,
+    double? letterSpacing,
+    double? wordSpacing,
+    TextBaseline? textBaseline,
+    double? height,
+    Locale? locale,
+    Paint? foreground,
+    Paint? background,
+    List<Shadow>? shadows,
+    List<FontFeature>? fontFeatures,
+    TextDecoration? decoration,
+    Color? decorationColor,
+    TextDecorationStyle? decorationStyle,
+    double? decorationThickness,
+  }) {
+    final style = TextStyle(
+      color: color,
+      backgroundColor: backgroundColor,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      fontStyle: fontStyle,
+      letterSpacing: letterSpacing,
+      wordSpacing: wordSpacing,
+      textBaseline: textBaseline,
+      height: height,
+      locale: locale,
+      foreground: foreground,
+      background: background,
+      shadows: shadows,
+      fontFeatures: fontFeatures,
+      decoration: decoration,
+      decorationColor: decorationColor,
+      decorationStyle: decorationStyle,
+      decorationThickness: decorationThickness,
+    );
+    return textStyle != null ? textStyle.merge(style) : style;
+  }
+
   static TextStyle display({
     TextStyle? textStyle,
     Color? color,
@@ -26,13 +69,12 @@ class AppFonts {
     TextDecorationStyle? decorationStyle,
     double? decorationThickness,
   }) {
-    // Plus Jakarta Sans supports weights up to 800 (ExtraBold)
     final FontWeight? normalizedWeight =
-        fontWeight == FontWeight.w900 ? FontWeight.w800 : fontWeight;
+        fontWeight == FontWeight.w900 ? FontWeight.w700 : fontWeight;
     final double? effectiveSpacing =
-        letterSpacing ?? ((fontSize != null && fontSize >= 20) ? -0.25 : null);
+        letterSpacing ?? ((fontSize != null && fontSize >= 20) ? -0.2 : null);
 
-    return GoogleFonts.plusJakartaSans(
+    return _buildNative(
       textStyle: textStyle,
       color: color,
       backgroundColor: backgroundColor,
@@ -76,7 +118,7 @@ class AppFonts {
     TextDecorationStyle? decorationStyle,
     double? decorationThickness,
   }) {
-    return GoogleFonts.inter(
+    return _buildNative(
       textStyle: textStyle,
       color: color,
       backgroundColor: backgroundColor,
@@ -99,8 +141,6 @@ class AppFonts {
     );
   }
 
-  /// Smart drop-in typography helper: uses Plus Jakarta Sans for headings/heavy emphasis
-  /// and Inter for clean body copy, chat bubbles, metadata, and labels.
   static TextStyle text({
     TextStyle? textStyle,
     Color? color,
@@ -170,6 +210,35 @@ class AppFonts {
             decorationThickness: decorationThickness,
           );
   }
+
+  // Standardized editorial presets (LinkedIn-style scale)
+  static TextStyle sectionTitle({Color? color}) => display(
+        fontSize: 20,
+        fontWeight: FontWeight.w700,
+        height: 1.25,
+        color: color,
+      );
+
+  static TextStyle cardTitle({Color? color}) => display(
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+        height: 1.30,
+        color: color,
+      );
+
+  static TextStyle bodyCopy({Color? color, FontWeight? fontWeight}) => body(
+        fontSize: 14,
+        fontWeight: fontWeight ?? FontWeight.w400,
+        height: 1.43,
+        color: color,
+      );
+
+  static TextStyle meta({Color? color, FontWeight? fontWeight}) => body(
+        fontSize: 12,
+        fontWeight: fontWeight ?? FontWeight.w400,
+        height: 1.35,
+        color: color,
+      );
 }
 
 class AppTheme {
@@ -184,39 +253,73 @@ class AppTheme {
 
   static TextTheme _buildTextTheme(Brightness brightness) {
     final bool isDark = brightness == Brightness.dark;
-    final Color primaryText = isDark ? Colors.white : Colors.black87;
-    final Color secondaryText = isDark ? Colors.grey : Colors.black54;
+    final Color primaryText =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF191919);
+    final Color secondaryText =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF666666);
 
     final base = isDark
         ? ThemeData(brightness: Brightness.dark).textTheme
         : ThemeData(brightness: Brightness.light).textTheme;
 
-    final bodyTheme = GoogleFonts.interTextTheme(base);
-    final displayTheme = GoogleFonts.plusJakartaSansTextTheme(base);
-
-    return bodyTheme.copyWith(
-      displayLarge: displayTheme.displayLarge
-          ?.copyWith(color: primaryText, fontWeight: FontWeight.w800),
-      displayMedium: displayTheme.displayMedium
-          ?.copyWith(color: primaryText, fontWeight: FontWeight.w800),
-      displaySmall: displayTheme.displaySmall
+    return base.copyWith(
+      displayLarge: base.displayLarge
           ?.copyWith(color: primaryText, fontWeight: FontWeight.w700),
-      headlineLarge: displayTheme.headlineLarge
-          ?.copyWith(color: primaryText, fontWeight: FontWeight.w800),
-      headlineMedium: displayTheme.headlineMedium
+      displayMedium: base.displayMedium
           ?.copyWith(color: primaryText, fontWeight: FontWeight.w700),
-      headlineSmall: displayTheme.headlineSmall
+      displaySmall: base.displaySmall
           ?.copyWith(color: primaryText, fontWeight: FontWeight.w700),
-      titleLarge: displayTheme.titleLarge
+      headlineLarge: base.headlineLarge
           ?.copyWith(color: primaryText, fontWeight: FontWeight.w700),
-      titleMedium: displayTheme.titleMedium
-          ?.copyWith(color: primaryText, fontWeight: FontWeight.w600),
-      titleSmall: displayTheme.titleSmall
-          ?.copyWith(color: primaryText, fontWeight: FontWeight.w600),
-      bodyLarge: bodyTheme.bodyLarge?.copyWith(color: primaryText),
-      bodyMedium: bodyTheme.bodyMedium?.copyWith(color: secondaryText),
-      bodySmall: bodyTheme.bodySmall?.copyWith(color: secondaryText),
-      labelLarge: bodyTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+      headlineMedium: base.headlineMedium
+          ?.copyWith(color: primaryText, fontWeight: FontWeight.w700),
+      headlineSmall: base.headlineSmall?.copyWith(
+        color: primaryText,
+        fontSize: 20,
+        fontWeight: FontWeight.w700,
+        height: 1.25,
+      ),
+      titleLarge: base.titleLarge?.copyWith(
+        color: primaryText,
+        fontSize: 20,
+        fontWeight: FontWeight.w700,
+        height: 1.25,
+      ),
+      titleMedium: base.titleMedium?.copyWith(
+        color: primaryText,
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+        height: 1.30,
+      ),
+      titleSmall: base.titleSmall?.copyWith(
+        color: primaryText,
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+        height: 1.35,
+      ),
+      bodyLarge: base.bodyLarge?.copyWith(
+        color: primaryText,
+        fontSize: 14,
+        fontWeight: FontWeight.w400,
+        height: 1.43,
+      ),
+      bodyMedium: base.bodyMedium?.copyWith(
+        color: secondaryText,
+        fontSize: 14,
+        fontWeight: FontWeight.w400,
+        height: 1.43,
+      ),
+      bodySmall: base.bodySmall?.copyWith(
+        color: secondaryText,
+        fontSize: 12,
+        fontWeight: FontWeight.w400,
+        height: 1.35,
+      ),
+      labelLarge: base.labelLarge?.copyWith(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+        height: 1.25,
+      ),
     );
   }
 
@@ -260,6 +363,23 @@ class AppTheme {
     ),
 
     textTheme: _buildTextTheme(Brightness.light),
+
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return Colors.grey.shade300;
+        if (states.contains(WidgetState.selected)) return Colors.white;
+        return const Color(0xFF64748B);
+      }),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return Colors.grey.shade200;
+        if (states.contains(WidgetState.selected)) return primaryGreen;
+        return const Color(0xFFE2E8F0);
+      }),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.transparent;
+        return const Color(0xFFCBD5E1);
+      }),
+    ),
 
     iconTheme: const IconThemeData(color: primaryGreen),
     colorScheme: const ColorScheme.light(
@@ -314,6 +434,25 @@ class AppTheme {
     ),
 
     textTheme: _buildTextTheme(Brightness.dark),
+
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return Colors.grey.shade700;
+        if (states.contains(WidgetState.selected)) return Colors.white;
+        return const Color(0xFF94A3B8);
+      }),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return Colors.grey.shade800;
+        if (states.contains(WidgetState.selected)) {
+          return const Color(0xFF2E8B57);
+        }
+        return const Color(0xFF26312D);
+      }),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.transparent;
+        return const Color(0xFF3F4E48);
+      }),
+    ),
 
     iconTheme: const IconThemeData(color: Color(0xFF81C784)),
     colorScheme: const ColorScheme.dark(

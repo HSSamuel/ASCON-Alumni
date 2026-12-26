@@ -187,10 +187,6 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
       if (resolvedName != null && resolvedName.isNotEmpty) {
         await prefs.setString('user_name', resolvedName);
       }
-      final String? resolvedAlumniId = serverProfile['alumniId']?.toString();
-      if (resolvedAlumniId != null && resolvedAlumniId.isNotEmpty) {
-        await prefs.setString('alumni_id', resolvedAlumniId);
-      }
 
       if (Hive.isBoxOpen('ascon_cache')) {
         final cacheBox = Hive.box('ascon_cache');

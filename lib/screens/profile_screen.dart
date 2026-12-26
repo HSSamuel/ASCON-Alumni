@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -36,10 +35,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
   static const Color _champagneGold = Color(0xFFE6C367);
 
   late ScrollController _scrollController;
-  Timer? _copyResetTimer;
 
   bool _isScrolled = false;
-  bool _copiedAlumniId = false;
   bool _notificationsEnabled = true;
   bool _biometricsAvailable = false;
   bool _biometricsEnabled = false;
@@ -132,7 +129,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
 
   @override
   void dispose() {
-    _copyResetTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
@@ -150,7 +146,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
   Future<void> _copyToClipboard(
     String value, {
     required String label,
-    bool isAlumniId = false,
   }) async {
     if (value.trim().isEmpty) return;
     await Clipboard.setData(ClipboardData(text: value));
@@ -158,16 +153,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       HapticFeedback.lightImpact();
     }
     if (!mounted) return;
-
-    if (isAlumniId) {
-      _copyResetTimer?.cancel();
-      setState(() => _copiedAlumniId = true);
-      _copyResetTimer = Timer(const Duration(seconds: 2), () {
-        if (mounted) {
-          setState(() => _copiedAlumniId = false);
-        }
-      });
-    }
 
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -427,7 +412,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     final String bio = userProfile?['bio']?.toString().trim() ?? '';
     final String myUserId =
         (userProfile?['userId'] ?? userProfile?['_id'] ?? '').toString().trim();
-    final String alumniId = userProfile?['alumniId']?.toString().trim() ?? '';
     final bool isAdmin = userProfile?['isAdmin'] == true;
     final bool isVerified = userProfile?['isVerified'] == true;
 
@@ -598,16 +582,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
             fullName: fullName,
             programme: programme,
             year: year,
-            alumniId: alumniId,
             isAdmin: isAdmin,
             isVerified: isVerified,
-            onCopyId: alumniId.isNotEmpty
-                ? () => _copyToClipboard(
-                      alumniId,
-                      label: 'Alumni ID',
-                      isAlumniId: true,
-                    )
-                : null,
             onShare: () => _shareProfile(
               userId: myUserId,
               fullName: fullName,
@@ -1275,13 +1251,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     required String fullName,
     required String programme,
     required String year,
-    required String alumniId,
     required bool isAdmin,
     required bool isVerified,
-    required VoidCallback? onCopyId,
     required VoidCallback onShare,
   }) {
-    final String displayId = alumniId.isNotEmpty ? alumniId : "Pending ID";
     final String cohortLabel = year != 'N/A' ? "CLASS OF $year" : "ALUMNI NETWORK";
 
     return ClipRRect(
@@ -1461,106 +1434,81 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                     ),
                   ),
                   const SizedBox(height: 14),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.24),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.1),
+                  InkWell(
+                    onTap: onShare,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
                       ),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                "ALUMNI ID",
-                                style: TextStyle(
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 1.1,
-                                  color: Colors.white.withValues(alpha: 0.6),
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                displayId,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 1.0,
-                                  color: _champagneGold,
-                                  fontFamily: 'monospace',
-                                ),
-                              ),
-                            ],
-                          ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.24),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.1),
                         ),
-                        if (onCopyId != null)
-                          InkWell(
-                            onTap: onCopyId,
-                            borderRadius: BorderRadius.circular(10),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 220),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _copiedAlumniId
-                                    ? const Color(0xFF16A34A)
-                                    : Colors.white.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _copiedAlumniId
-                                        ? Icons.check_rounded
-                                        : Icons.copy_rounded,
-                                    size: 14,
-                                    color: Colors.white,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  "COHORT YEAR",
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.1,
+                                    color: Colors.white.withValues(alpha: 0.6),
                                   ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    _copiedAlumniId ? "Copied" : "Copy",
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
-                                    ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  year != 'N/A' ? "Class of $year" : "ASCON Alumni",
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: _champagneGold,
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
                           ),
-                        const SizedBox(width: 6),
-                        InkWell(
-                          onTap: onShare,
-                          borderRadius: BorderRadius.circular(10),
-                          child: Container(
-                            padding: const EdgeInsets.all(7),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 7,
+                            ),
                             decoration: BoxDecoration(
                               color: Colors.white.withValues(alpha: 0.14),
                               borderRadius: BorderRadius.circular(10),
                             ),
-                            child: const Icon(
-                              Icons.share_rounded,
-                              size: 15,
-                              color: Colors.white,
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.share_rounded,
+                                  size: 14,
+                                  color: Colors.white,
+                                ),
+                                SizedBox(width: 5),
+                                Text(
+                                  "Share",
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -2240,11 +2188,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
               textColor: textColor,
               trailing: Switch(
                 value: _biometricsEnabled,
-                thumbColor: WidgetStateProperty.resolveWith(
-                  (states) => states.contains(WidgetState.selected)
-                      ? accentColor
-                      : null,
-                ),
                 onChanged: _toggleBiometrics,
               ),
               onTap: () => _toggleBiometrics(!_biometricsEnabled),

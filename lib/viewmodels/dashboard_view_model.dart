@@ -301,11 +301,6 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
           await prefs.setString('user_name', fullName);
         }
 
-        String? apiId = profile['alumniId']?.toString();
-        if (apiId != null && apiId.isNotEmpty && apiId != "PENDING") {
-          await prefs.setString('alumni_id', apiId);
-        }
-
         var rawPercent = profile['profileCompletionPercent'];
         if (rawPercent != null) {
           if (rawPercent is num) {

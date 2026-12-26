@@ -20,6 +20,7 @@ import '../utils/call_utils.dart';
 import 'package:go_router/go_router.dart';
 import 'alumni_detail_screen.dart';
 import '../widgets/full_screen_image.dart';
+import '../widgets/robust_avatar.dart';
 
 class GroupInfoScreen extends ConsumerStatefulWidget {
   final String groupId;
@@ -245,16 +246,17 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: theme.cardColor,
+      clipBehavior: Clip.antiAlias,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (sheetContext) => DraggableScrollableSheet(
+        expand: false,
         initialChildSize: 0.6,
         minChildSize: 0.4,
         maxChildSize: 0.9,
-        builder: (_, scrollCtrl) => Container(
-          decoration: BoxDecoration(
-            color: theme.cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          ),
+        builder: (_, scrollCtrl) => Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -818,286 +820,889 @@ class _GroupInfoScreenState extends ConsumerState<GroupInfoScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final String? iconUrl = _groupData?['icon'];
+    const Color deepEmerald = Color(0xFF0B3521);
+    const Color brandEmerald = Color(0xFF1B5E3A);
+    const Color brightEmerald = Color(0xFF257048);
+    const Color champagneGold = Color(0xFFE6C367);
+
+    final String? iconUrl = _groupData?['icon']?.toString().trim();
+    final bool hasCustomIcon = iconUrl != null && iconUrl.startsWith('http');
+    final String groupType =
+        (_groupData?['type']?.toString().trim().isNotEmpty == true)
+            ? _groupData!['type'].toString().trim()
+            : 'Community';
+    final String description =
+        (_groupData?['description'] ?? '').toString().trim();
+    final int memberCount = _allMembers.length;
+    final String memberLabel =
+        "$memberCount ${memberCount == 1 ? 'Member' : 'Members'}";
+
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cardColor = theme.cardColor;
     final primaryColor = theme.primaryColor;
-    final String heroTag = "group_icon_${widget.groupId}"; 
+    final accentColor = isDark ? const Color(0xFF34D399) : brandEmerald;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subTextColor = isDark ? Colors.grey[400]! : const Color(0xFF64748B);
+    final subtleFill =
+        isDark ? const Color(0xFF222B27) : const Color(0xFFF1F5F9);
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : const Color(0xFFE2E8F0);
+    final String heroTag = "group_icon_${widget.groupId}";
+    final double topPad = MediaQuery.of(context).padding.top;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      body: _isLoading 
-        ? const Center(child: CircularProgressIndicator())
-        : Stack(
-            children: [
-              CustomScrollView(
-                controller: _scrollController,
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: SizedBox(
-                      height: 320,
-                      width: double.infinity,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (iconUrl != null && iconUrl.isNotEmpty)
-                            GestureDetector(
-                              onTap: () {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => FullScreenImage(
-                                      imageUrl: iconUrl,
-                                      heroTag: heroTag,
-                                    ),
-                                  ),
-                                );
-                              },
-                              child: Hero(
-                                tag: heroTag,
-                                child: CachedNetworkImage(imageUrl: iconUrl, fit: BoxFit.cover),
-                              ),
-                            )
-                          else
-                            Container(color: Colors.teal.shade100, child: const Icon(Icons.groups, size: 80, color: Colors.teal)),
-                          
-                          IgnorePointer(
-                            child: Container(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter, end: Alignment.bottomCenter,
-                                  colors: [Colors.black.withValues(alpha: 0.4), Colors.transparent, Colors.black.withValues(alpha: 0.8)],
-                                ),
-                              ),
+      body: _isLoading
+          ? Center(child: CircularProgressIndicator(color: accentColor))
+          : Stack(
+              children: [
+                CustomScrollView(
+                  controller: _scrollController,
+                  slivers: [
+                    // 1. EXECUTIVE EMERALD HERO HEADER
+                    SliverToBoxAdapter(
+                      child: ClipRRect(
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(28),
+                        ),
+                        child: Container(
+                          height: topPad + 236,
+                          width: double.infinity,
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                deepEmerald,
+                                brandEmerald,
+                                brightEmerald,
+                              ],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
                             ),
                           ),
-                          
-                          Positioned(
-                            bottom: 20, left: 20, right: 80,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (hasCustomIcon)
+                                GestureDetector(
+                                  onTap: () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => FullScreenImage(
+                                          imageUrl: iconUrl,
+                                          heroTag: heroTag,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  child: Hero(
+                                    tag: heroTag,
+                                    child: kIsWeb
+                                        ? Image.network(
+                                            iconUrl,
+                                            fit: BoxFit.cover,
+                                          )
+                                        : CachedNetworkImage(
+                                            imageUrl: iconUrl,
+                                            fit: BoxFit.cover,
+                                          ),
+                                  ),
+                                )
+                              else ...[
+                                Positioned(
+                                  top: -50,
+                                  right: -30,
+                                  child: Container(
+                                    width: 210,
+                                    height: 210,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: RadialGradient(
+                                        colors: [
+                                          champagneGold.withValues(alpha: 0.22),
+                                          Colors.transparent,
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  bottom: -70,
+                                  left: -30,
+                                  child: Container(
+                                    width: 220,
+                                    height: 220,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: RadialGradient(
+                                        colors: [
+                                          Colors.white.withValues(alpha: 0.12),
+                                          Colors.transparent,
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Center(
+                                  child: Padding(
+                                    padding: EdgeInsets.only(
+                                      top: topPad * 0.5,
+                                      bottom: 44,
+                                    ),
+                                    child: Container(
+                                      width: 78,
+                                      height: 78,
+                                      decoration: BoxDecoration(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.14),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: champagneGold.withValues(
+                                              alpha: 0.65),
+                                          width: 1.8,
+                                        ),
+                                      ),
+                                      child: const Icon(
+                                        Icons.groups_rounded,
+                                        size: 40,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              IgnorePointer(
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Colors.black.withValues(
+                                            alpha: hasCustomIcon ? 0.35 : 0.10),
+                                        Colors.transparent,
+                                        Colors.black.withValues(
+                                            alpha: hasCustomIcon ? 0.78 : 0.45),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                bottom: 20,
+                                left: 20,
+                                right: _isCurrentUserAdmin ? 78 : 20,
+                                child: Center(
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 820),
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 9,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: champagneGold.withValues(
+                                                  alpha: 0.2),
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color: champagneGold.withValues(
+                                                    alpha: 0.5),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              "${groupType.toUpperCase()} GROUP",
+                                              style: AppFonts.text(
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w800,
+                                                letterSpacing: 1.0,
+                                                color: champagneGold,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            widget.groupName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppFonts.display(
+                                              fontSize: 25,
+                                              fontWeight: FontWeight.w800,
+                                              color: Colors.white,
+                                              letterSpacing: -0.3,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            description.isNotEmpty
+                                                ? "$memberLabel • $description"
+                                                : "$memberLabel • ASCON Alumni",
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppFonts.text(
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.82),
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (_isCurrentUserAdmin)
+                                Positioned(
+                                  bottom: 20,
+                                  right: 20,
+                                  child: Tooltip(
+                                    message: "Change Group Photo",
+                                    child: Material(
+                                      color: Colors.white,
+                                      shape: const CircleBorder(),
+                                      elevation: 3,
+                                      child: InkWell(
+                                        customBorder: const CircleBorder(),
+                                        onTap: _handleGroupIconOptions,
+                                        child: SizedBox(
+                                          width: 44,
+                                          height: 44,
+                                          child: Icon(
+                                            Icons.camera_alt_rounded,
+                                            color: primaryColor,
+                                            size: 20,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    // 2. CENTERED RESPONSIVE BODY
+                    SliverToBoxAdapter(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 860),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 18, 16, 40),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(widget.groupName, style: AppFonts.text(fontSize: 28, fontWeight: FontWeight.w900, color: Colors.white)),
-                                const SizedBox(height: 4),
-                                Text("${_allMembers.length} Members • Group", style: const TextStyle(color: Colors.white70, fontSize: 14)),
+                                // Quick Actions Row
+                                Row(
+                                  children: [
+                                    _buildActionBtn(
+                                      icon: Icons.call_rounded,
+                                      label: "Call",
+                                      subtitle: "Voice room",
+                                      onTap: _initiateGroupCall,
+                                      color: const Color(0xFF10B981),
+                                      cardColor: cardColor,
+                                      borderColor: borderColor,
+                                      textColor: textColor,
+                                      subTextColor: subTextColor,
+                                      isDark: isDark,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    _buildActionBtn(
+                                      icon: Icons.campaign_rounded,
+                                      label: "Notices",
+                                      subtitle: "Announcements",
+                                      onTap: _openNoticeBoard,
+                                      color: const Color(0xFFF59E0B),
+                                      cardColor: cardColor,
+                                      borderColor: borderColor,
+                                      textColor: textColor,
+                                      subTextColor: subTextColor,
+                                      isDark: isDark,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    _buildActionBtn(
+                                      icon: Icons.description_rounded,
+                                      label: "Docs",
+                                      subtitle: "Shared files",
+                                      onTap: _openDocsSheet,
+                                      color: const Color(0xFF3B82F6),
+                                      cardColor: cardColor,
+                                      borderColor: borderColor,
+                                      textColor: textColor,
+                                      subTextColor: subTextColor,
+                                      isDark: isDark,
+                                    ),
+                                  ],
+                                ),
+
+                                // Admin Claim Banner (only if no admins)
+                                if (_groupData != null && _admins.isEmpty) ...[
+                                  const SizedBox(height: 16),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF59E0B)
+                                          .withValues(alpha: 0.10),
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: const Color(0xFFF59E0B)
+                                            .withValues(alpha: 0.4),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.shield_outlined,
+                                          color: Color(0xFFD97706),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            "This group has no admin yet.",
+                                            style: AppFonts.text(
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 13.5,
+                                              color: textColor,
+                                            ),
+                                          ),
+                                        ),
+                                        ElevatedButton(
+                                          onPressed: _myUserId == null
+                                              ? null
+                                              : () => _toggleAdmin(
+                                                    _myUserId!,
+                                                    "Yourself",
+                                                  ),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor:
+                                                const Color(0xFFD97706),
+                                            foregroundColor: Colors.white,
+                                            elevation: 0,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                            ),
+                                          ),
+                                          child: const Text("Claim Admin"),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+
+                                const SizedBox(height: 18),
+
+                                // Member Search Bar
+                                TextField(
+                                  controller: _searchController,
+                                  onChanged: _filterMembers,
+                                  style: AppFonts.bodyCopy(color: textColor),
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    hintText: "Search members by name or role...",
+                                    hintStyle:
+                                        AppFonts.bodyCopy(color: subTextColor),
+                                    prefixIcon: Icon(
+                                      Icons.search_rounded,
+                                      color: accentColor,
+                                      size: 20,
+                                    ),
+                                    prefixIconConstraints: const BoxConstraints(
+                                      minWidth: 42,
+                                      minHeight: 40,
+                                    ),
+                                    filled: true,
+                                    fillColor: cardColor,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 11,
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                      borderSide:
+                                          BorderSide(color: borderColor),
+                                    ),
+                                    enabledBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                      borderSide:
+                                          BorderSide(color: borderColor),
+                                    ),
+                                    focusedBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                      borderSide: BorderSide(
+                                        color: accentColor,
+                                        width: 1.4,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+
+                                const SizedBox(height: 18),
+
+                                // Participants Header
+                                Row(
+                                  children: [
+                                    Text(
+                                      "Participants",
+                                      style: AppFonts.display(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w800,
+                                        color: textColor,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF10B981)
+                                            .withValues(
+                                                alpha: isDark ? 0.18 : 0.12),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        "${_filteredMembers.length}",
+                                        style: AppFonts.text(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: accentColor,
+                                        ),
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    if (_isCurrentUserAdmin &&
+                                        _allMembers.length > 1)
+                                      Text(
+                                        "Long-press to manage",
+                                        style: AppFonts.meta(
+                                          color: subTextColor,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+
+                                const SizedBox(height: 10),
+
+                                // Participants Surface Card
+                                if (_filteredMembers.isEmpty)
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 28,
+                                      horizontal: 16,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: cardColor,
+                                      borderRadius: BorderRadius.circular(18),
+                                      border: Border.all(color: borderColor),
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        "No matching members found.",
+                                        style: AppFonts.bodyCopy(
+                                          color: subTextColor,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Material(
+                                    color: cardColor,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(18),
+                                      side: BorderSide(color: borderColor),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: ListView.separated(
+                                      shrinkWrap: true,
+                                      physics:
+                                          const NeverScrollableScrollPhysics(),
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 4),
+                                      itemCount: _filteredMembers.length,
+                                      separatorBuilder: (_, __) => Divider(
+                                        height: 1,
+                                        indent: 72,
+                                        endIndent: 16,
+                                        color: borderColor,
+                                      ),
+                                      itemBuilder: (context, index) {
+                                        final rawM = _filteredMembers[index];
+                                        final m = rawM is Map
+                                            ? Map<String, dynamic>.from(rawM)
+                                            : <String, dynamic>{};
+                                        final String memberId =
+                                            (m['_id'] ?? '').toString();
+                                        final String memberName =
+                                            m['fullName']?.toString() ??
+                                                'Member';
+                                        final String jobTitle =
+                                            (m['jobTitle'] ?? '')
+                                                .toString()
+                                                .trim();
+                                        final bool isAdmin =
+                                            m['isAdmin'] == true;
+                                        final bool isMe = memberId.isNotEmpty &&
+                                            memberId == _myUserId;
+
+                                        return InkWell(
+                                          onTap: memberId.isEmpty
+                                              ? null
+                                              : () => _viewProfile(memberId),
+                                          onLongPress: (_isCurrentUserAdmin &&
+                                                  !isMe &&
+                                                  memberId.isNotEmpty)
+                                              ? () {
+                                                  showModalBottomSheet(
+                                                    context: context,
+                                                    backgroundColor: cardColor,
+                                                    clipBehavior:
+                                                        Clip.antiAlias,
+                                                    shape:
+                                                        const RoundedRectangleBorder(
+                                                      borderRadius:
+                                                          BorderRadius.vertical(
+                                                        top:
+                                                            Radius.circular(20),
+                                                      ),
+                                                    ),
+                                                    builder: (c) => SafeArea(
+                                                      child: Wrap(
+                                                        children: [
+                                                          ListTile(
+                                                            leading: const Icon(
+                                                                Icons.shield),
+                                                            title: Text(isAdmin
+                                                                ? "Dismiss as Admin"
+                                                                : "Make Group Admin"),
+                                                            onTap: () {
+                                                              Navigator.pop(c);
+                                                              _toggleAdmin(
+                                                                memberId,
+                                                                memberName,
+                                                              );
+                                                            },
+                                                          ),
+                                                          ListTile(
+                                                            leading: const Icon(
+                                                              Icons
+                                                                  .person_remove,
+                                                              color: Colors.red,
+                                                            ),
+                                                            title: const Text(
+                                                              "Remove from Group",
+                                                              style: TextStyle(
+                                                                color:
+                                                                    Colors.red,
+                                                              ),
+                                                            ),
+                                                            onTap: () {
+                                                              Navigator.pop(c);
+                                                              _removeMember(
+                                                                  memberId);
+                                                            },
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  );
+                                                }
+                                              : null,
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 11,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.all(2),
+                                                  decoration: BoxDecoration(
+                                                    shape: BoxShape.circle,
+                                                    gradient: isAdmin
+                                                        ? const LinearGradient(
+                                                            colors: [
+                                                              Color(0xFF14532D),
+                                                              Color(0xFF10B981),
+                                                            ],
+                                                          )
+                                                        : null,
+                                                    border: isAdmin
+                                                        ? null
+                                                        : Border.all(
+                                                            color: borderColor,
+                                                          ),
+                                                  ),
+                                                  child: Container(
+                                                    padding:
+                                                        const EdgeInsets.all(
+                                                            1.5),
+                                                    decoration: BoxDecoration(
+                                                      color: cardColor,
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                    child: RobustAvatar(
+                                                      imageUrl:
+                                                          m['profilePicture']
+                                                              ?.toString(),
+                                                      name: memberName,
+                                                      radius: 21,
+                                                      isDark: isDark,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Row(
+                                                        children: [
+                                                          Flexible(
+                                                            child: Text(
+                                                              isMe
+                                                                  ? "You"
+                                                                  : memberName,
+                                                              maxLines: 1,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
+                                                              style: AppFonts
+                                                                  .display(
+                                                                fontSize: 14.5,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w700,
+                                                                color:
+                                                                    textColor,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          if (isMe) ...[
+                                                            const SizedBox(
+                                                                width: 6),
+                                                            Container(
+                                                              padding:
+                                                                  const EdgeInsets
+                                                                      .symmetric(
+                                                                horizontal: 6,
+                                                                vertical: 1.5,
+                                                              ),
+                                                              decoration:
+                                                                  BoxDecoration(
+                                                                color:
+                                                                    subtleFill,
+                                                                borderRadius:
+                                                                    BorderRadius
+                                                                        .circular(
+                                                                            6),
+                                                              ),
+                                                              child: Text(
+                                                                "ME",
+                                                                style: AppFonts
+                                                                    .text(
+                                                                  fontSize: 9,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w800,
+                                                                  color:
+                                                                      subTextColor,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ],
+                                                      ),
+                                                      const SizedBox(height: 2),
+                                                      Text(
+                                                        jobTitle.isNotEmpty
+                                                            ? jobTitle
+                                                            : "ASCON Alumni Member",
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: AppFonts.text(
+                                                          fontSize: 12,
+                                                          color: subTextColor,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                                if (isAdmin)
+                                                  Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 9,
+                                                      vertical: 4,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: const Color(
+                                                              0xFF10B981)
+                                                          .withValues(
+                                                              alpha: isDark
+                                                                  ? 0.18
+                                                                  : 0.10),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              20),
+                                                      border: Border.all(
+                                                        color: const Color(
+                                                                0xFF10B981)
+                                                            .withValues(
+                                                                alpha: 0.35),
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons.shield_rounded,
+                                                          size: 11,
+                                                          color: accentColor,
+                                                        ),
+                                                        const SizedBox(
+                                                            width: 4),
+                                                        Text(
+                                                          "Admin",
+                                                          style: AppFonts.text(
+                                                            fontSize: 10.5,
+                                                            color: accentColor,
+                                                            fontWeight:
+                                                                FontWeight.w800,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
                               ],
                             ),
                           ),
-
-                          if (_isCurrentUserAdmin)
-                            Positioned(
-                              bottom: 20, right: 20,
-                              child: GestureDetector(
-                                onTap: _handleGroupIconOptions,
-                                child: CircleAvatar(backgroundColor: Colors.white, radius: 24, child: Icon(Icons.camera_alt, color: primaryColor)),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: [
-                          _buildActionBtn(Icons.call, "Call", _initiateGroupCall, Colors.green),
-                          _buildActionBtn(Icons.campaign, "Notices", _openNoticeBoard, Colors.orange),
-                          _buildActionBtn(Icons.description, "Docs", _openDocsSheet, Colors.blue),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  if (_groupData != null && _admins.isEmpty)
-                    SliverToBoxAdapter(
-                      child: Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(color: Colors.amber.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.amber)),
-                        child: Column(
-                          children: [
-                            const Text("This group has no admin.", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.amber)),
-                            const SizedBox(height: 8),
-                            ElevatedButton(
-                              onPressed: _myUserId == null
-                                  ? null
-                                  : () => _toggleAdmin(_myUserId!, "Yourself"),
-                              style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.amber[800],
-                                  foregroundColor: Colors.white),
-                              child: const Text("Claim Admin Rights"),
-                            ),
-                          ],
                         ),
                       ),
                     ),
+                  ],
+                ),
 
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                      child: TextField(
-                        controller: _searchController,
-                        onChanged: _filterMembers,
-                        style: theme.textTheme.bodyLarge,
-                        decoration: InputDecoration(
-                          hintText: "Search members...",
-                          prefixIcon: const Icon(Icons.search, color: Colors.grey),
-                          filled: true,
-                          fillColor: theme.inputDecorationTheme.fillColor ?? Colors.grey[100],
-                          contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none),
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                      child: Text("Participants (${_filteredMembers.length})", style: AppFonts.text(fontSize: 18, fontWeight: FontWeight.bold, color: primaryColor)),
-                    ),
-                  ),
-
-                  SliverList(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final rawM = _filteredMembers[index];
-                        final m = rawM is Map
-                            ? Map<String, dynamic>.from(rawM)
-                            : <String, dynamic>{};
-                        final String memberId = (m['_id'] ?? '').toString();
-                        final String memberName =
-                            m['fullName']?.toString() ?? 'Member';
-                        final bool isAdmin = m['isAdmin'] == true;
-                        final bool isMe =
-                            memberId.isNotEmpty && memberId == _myUserId;
-
-                        final imgProvider =
-                            _getSafeImageProvider(m['profilePicture']?.toString());
-
-                        return ListTile(
-                          onTap: memberId.isEmpty
-                              ? null
-                              : () => _viewProfile(memberId),
-                          leading: CircleAvatar(
-                            backgroundColor: Colors.grey[200],
-                            backgroundImage: imgProvider,
-                            child: imgProvider == null
-                                ? const Icon(Icons.person, color: Colors.grey)
-                                : null,
-                          ),
-                          title: Text(isMe ? "You" : memberName,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600)),
-                          subtitle: Text(m['jobTitle']?.toString() ?? "Member"),
-                          trailing: isAdmin
-                              ? Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 4),
-                                  decoration: BoxDecoration(
-                                      color: Colors.green.withValues(alpha: 0.1),
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: Colors.green)),
-                                  child: const Text("Admin",
-                                      style: TextStyle(
-                                          fontSize: 10,
-                                          color: Colors.green,
-                                          fontWeight: FontWeight.bold)),
-                                )
-                              : null,
-                          onLongPress:
-                              (_isCurrentUserAdmin && !isMe && memberId.isNotEmpty)
-                                  ? () {
-                                      showModalBottomSheet(
-                                        context: context,
-                                        builder: (c) => SafeArea(
-                                          child: Wrap(
-                                            children: [
-                                              ListTile(
-                                                leading:
-                                                    const Icon(Icons.shield),
-                                                title: Text(isAdmin
-                                                    ? "Dismiss as Admin"
-                                                    : "Make Group Admin"),
-                                                onTap: () {
-                                                  Navigator.pop(c);
-                                                  _toggleAdmin(
-                                                      memberId, memberName);
-                                                },
-                                              ),
-                                              ListTile(
-                                                leading: const Icon(
-                                                    Icons.person_remove,
-                                                    color: Colors.red),
-                                                title: const Text(
-                                                    "Remove from Group",
-                                                    style: TextStyle(
-                                                        color: Colors.red)),
-                                                onTap: () {
-                                                  Navigator.pop(c);
-                                                  _removeMember(memberId);
-                                                },
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                  : null,
-                        );
+                // Floating Back Button
+                Positioned(
+                  top: topPad + 10,
+                  left: 16,
+                  child: Material(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () {
+                        if (Navigator.canPop(context)) {
+                          Navigator.pop(context);
+                        } else {
+                          context.go('/chat');
+                        }
                       },
-                      childCount: _filteredMembers.length,
+                      child: const SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Icon(
+                          Icons.arrow_back_rounded,
+                          color: Colors.white,
+                          size: 21,
+                        ),
+                      ),
                     ),
-                  ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 40)),
-                ],
-              ),
-
-              Positioned(
-                top: MediaQuery.of(context).padding.top + 10,
-                left: 16,
-                child: GestureDetector(
-                  onTap: () => Navigator.pop(context),
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.4),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.arrow_back, color: Colors.white, size: 24),
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
     );
   }
 
-  Widget _buildActionBtn(IconData icon, String label, VoidCallback onTap, Color color) {
+  Widget _buildActionBtn({
+    required IconData icon,
+    required String label,
+    required String subtitle,
+    required VoidCallback onTap,
+    required Color color,
+    required Color cardColor,
+    required Color borderColor,
+    required Color textColor,
+    required Color subTextColor,
+    required bool isDark,
+  }) {
     return Expanded(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4.0),
+      child: Material(
+        color: cardColor,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: borderColor),
+        ),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(16),
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.08), 
-              borderRadius: BorderRadius.circular(16)
-            ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, color: color, size: 24), 
-                const SizedBox(height: 6), 
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: isDark ? 0.18 : 0.12),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icon, color: color, size: 20),
+                ),
+                const SizedBox(height: 8),
                 Text(
-                  label, 
-                  style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600)
-                )
-              ]
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppFonts.display(
+                    color: textColor,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppFonts.text(
+                    color: subTextColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
             ),
           ),
         ),

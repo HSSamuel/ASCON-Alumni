@@ -93,61 +93,180 @@ class _DirectoryScreenState extends ConsumerState<DirectoryScreen> {
     final accentColor = isDark ? const Color(0xFF34D399) : primaryColor;
     final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
     final subTextColor = isDark ? Colors.grey[400]! : const Color(0xFF64748B);
+    final subtleFill =
+        isDark ? const Color(0xFF222B27) : const Color(0xFFF8FAFC);
     final borderColor = isDark
         ? Colors.white.withValues(alpha: 0.08)
         : const Color(0xFFE2E8F0);
+
+    final List<AlumniMap> parsedMutuals = mutuals
+        .whereType()
+        .map((m) => AlumniMap.from(m))
+        .toList();
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useRootNavigator: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: cardColor,
+      clipBehavior: Clip.antiAlias,
+      constraints: const BoxConstraints(maxWidth: 520),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
       builder: (sheetCtx) {
-        return Container(
-          height: MediaQuery.sizeOf(sheetCtx).height * 0.55,
-          decoration: BoxDecoration(
-            color: cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Column(
-            children: [
-              const SizedBox(height: 12),
-              Container(
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: isDark ? Colors.white24 : const Color(0xFFCBD5E1),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                "Mutual Connections (${mutuals.length})",
-                style: AppFonts.display(
-                  fontSize: 16.5,
-                  fontWeight: FontWeight.w800,
-                  color: textColor,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Divider(height: 1, color: borderColor),
-              Expanded(
-                child: SafeArea(
-                  top: false,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: mutuals.length,
-                    separatorBuilder: (_, __) => Divider(
-                      height: 1,
-                      indent: 72,
-                      endIndent: 16,
-                      color: borderColor,
+        final double maxSheetHeight = MediaQuery.sizeOf(sheetCtx).height * 0.68;
+        final int previewCount = parsedMutuals.length.clamp(0, 3);
+
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxSheetHeight),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 1. EXECUTIVE EMERALD-TINTED HEADER WITH AVATAR STACK
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(20, 10, 14, 16),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: isDark
+                          ? [
+                              const Color(0xFF14532D).withValues(alpha: 0.35),
+                              cardColor,
+                            ]
+                          : [
+                              const Color(0xFF10B981).withValues(alpha: 0.10),
+                              cardColor,
+                            ],
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
                     ),
+                    border: Border(bottom: BorderSide(color: borderColor)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? Colors.white24
+                              : const Color(0xFFCBD5E1),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          if (previewCount > 0) ...[
+                            SizedBox(
+                              width: 28.0 + (previewCount - 1) * 16.0,
+                              height: 30,
+                              child: Stack(
+                                children: List.generate(previewCount, (i) {
+                                  final m = parsedMutuals[i];
+                                  return Positioned(
+                                    left: i * 16.0,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(1.5),
+                                      decoration: BoxDecoration(
+                                        color: cardColor,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: RobustAvatar(
+                                        imageUrl:
+                                            m['profilePicture']?.toString() ??
+                                                '',
+                                        name: m['fullName']?.toString(),
+                                        radius: 13,
+                                        isDark: isDark,
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                          ],
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        "Mutual Connections",
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppFonts.display(
+                                          fontSize: 16.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: textColor,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 7),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: primaryColor,
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Text(
+                                        "${parsedMutuals.length}",
+                                        style: AppFonts.text(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  "Shared alumni in your ASCON network",
+                                  style: AppFonts.text(
+                                    fontSize: 12,
+                                    color: subTextColor,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(sheetCtx),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 20,
+                              color: subTextColor,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            tooltip: "Close",
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                // 2. TACTILE CONNECTION CARDS (COMPACT WHEN FEW, SCROLLABLE WHEN MANY)
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+                    itemCount: parsedMutuals.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (_, index) {
-                      final mutual = mutuals[index] is Map
-                          ? AlumniMap.from(mutuals[index] as Map)
-                          : <String, dynamic>{};
+                      final mutual = parsedMutuals[index];
                       final String mutualName =
                           mutual['fullName']?.toString().trim() ??
                               'Alumni Member';
@@ -157,66 +276,152 @@ class _DirectoryScreenState extends ConsumerState<DirectoryScreen> {
                           (mutual['organization'] ?? '').toString().trim();
                       final String subtitle = job.isNotEmpty && org.isNotEmpty
                           ? "$job • $org"
-                          : (job.isNotEmpty ? job : org);
+                          : (job.isNotEmpty
+                              ? job
+                              : (org.isNotEmpty ? org : "ASCON Alumni"));
 
-                      return ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 4,
+                      return Material(
+                        color: subtleFill,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: BorderSide(color: borderColor),
                         ),
-                        onTap: () {
-                          Navigator.pop(sheetCtx);
-                          _openProfile(mutual);
-                        },
-                        leading: RobustAvatar(
-                          imageUrl: mutual['profilePicture']?.toString() ?? '',
-                          name: mutualName,
-                          radius: 22,
-                          isDark: isDark,
-                        ),
-                        title: Text(
-                          mutualName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppFonts.text(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14.5,
-                            color: textColor,
-                          ),
-                        ),
-                        subtitle: subtitle.isNotEmpty
-                            ? Text(
-                                subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppFonts.text(
-                                  fontSize: 12,
-                                  color: subTextColor,
-                                ),
-                              )
-                            : null,
-                        trailing: IconButton(
-                          tooltip: "Message",
-                          onPressed: () {
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () {
                             Navigator.pop(sheetCtx);
-                            _openChat(mutual);
+                            _openProfile(mutual);
                           },
-                          style: IconButton.styleFrom(
-                            backgroundColor: const Color(0xFF10B981)
-                                .withValues(alpha: isDark ? 0.16 : 0.10),
-                          ),
-                          icon: Icon(
-                            Icons.chat_bubble_outline_rounded,
-                            size: 17,
-                            color: accentColor,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 11,
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(2),
+                                  decoration: const BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        Color(0xFF14532D),
+                                        Color(0xFF10B981),
+                                      ],
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                    ),
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(1.5),
+                                    decoration: BoxDecoration(
+                                      color: subtleFill,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: RobustAvatar(
+                                      imageUrl:
+                                          mutual['profilePicture']
+                                                  ?.toString() ??
+                                              '',
+                                      name: mutualName,
+                                      radius: 22,
+                                      isDark: isDark,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              mutualName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppFonts.display(
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 14.5,
+                                                color: textColor,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Icon(
+                                            Icons.verified_rounded,
+                                            size: 14,
+                                            color: accentColor,
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 2.5),
+                                      Text(
+                                        subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppFonts.text(
+                                          fontSize: 12,
+                                          color: subTextColor,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                ElevatedButton.icon(
+                                  onPressed: () {
+                                    Navigator.pop(sheetCtx);
+                                    _openChat(mutual);
+                                  },
+                                  icon: Icon(
+                                    Icons.chat_bubble_outline_rounded,
+                                    size: 14,
+                                    color: isDark
+                                        ? const Color(0xFF34D399)
+                                        : const Color(0xFF14532D),
+                                  ),
+                                  label: Text(
+                                    "Message",
+                                    style: AppFonts.text(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: isDark
+                                          ? const Color(0xFF34D399)
+                                          : const Color(0xFF14532D),
+                                    ),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF10B981)
+                                        .withValues(
+                                            alpha: isDark ? 0.18 : 0.12),
+                                    elevation: 0,
+                                    shadowColor: Colors.transparent,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       );
                     },
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },

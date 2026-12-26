@@ -2,8 +2,10 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import '../config/theme.dart';
 import '../services/auth_service.dart';
 import '../widgets/loading_dialog.dart';
 
@@ -252,254 +254,518 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
   }
 
+  InputDecoration _buildFieldDecoration({
+    required String label,
+    required IconData icon,
+    required bool isDark,
+    required Color accentColor,
+    Widget? suffixIcon,
+    String? counterText,
+    bool alignLabelWithHint = false,
+    bool isCompact = true,
+  }) {
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.12)
+        : const Color(0xFFE2E8F0);
+    final fillColor =
+        isDark ? const Color(0xFF1D2622) : const Color(0xFFF8FAFC);
+
+    return InputDecoration(
+      isDense: isCompact,
+      labelText: label,
+      alignLabelWithHint: alignLabelWithHint,
+      labelStyle: AppFonts.bodyCopy(
+        color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF666666),
+      ),
+      floatingLabelStyle: AppFonts.body(
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+        color: accentColor,
+      ),
+      prefixIcon: Icon(icon, color: accentColor, size: isCompact ? 19 : 20),
+      prefixIconConstraints: isCompact
+          ? const BoxConstraints(minWidth: 40, minHeight: 38)
+          : null,
+      suffixIcon: suffixIcon,
+      suffixIconConstraints: isCompact
+          ? const BoxConstraints(minWidth: 40, minHeight: 38)
+          : null,
+      counterText: counterText,
+      filled: true,
+      fillColor: fillColor,
+      contentPadding: isCompact
+          ? const EdgeInsets.symmetric(horizontal: 14, vertical: 11)
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: borderColor, width: 1),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: borderColor, width: 1),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: accentColor, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: AppTheme.coralAccent, width: 1),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: AppTheme.coralAccent, width: 1.5),
+      ),
+    );
+  }
+
+  Widget _buildSectionCard({
+    required String title,
+    required IconData icon,
+    required bool isDark,
+    required Color accentColor,
+    required Color cardColor,
+    required List<Widget> children,
+  }) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : const Color(0xFFE2E8F0),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.05),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: accentColor.withValues(alpha: isDark ? 0.16 : 0.10),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 17, color: accentColor),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                title,
+                style: AppFonts.cardTitle(color: accentColor),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          ...children,
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final primaryColor = Theme.of(context).primaryColor;
-    final subTextColor = Theme.of(context).textTheme.bodyMedium?.color;
-    final textColor = Theme.of(context).textTheme.bodyLarge?.color;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final accentColor = isDark ? Colors.green[300]! : primaryColor;
-    final cardColor = Theme.of(context).cardColor;
+    const Color deepEmerald = Color(0xFF0B3521);
+    const Color brandEmerald = AppTheme.primaryGreen;
+    const Color brightEmerald = Color(0xFF257048);
+    const Color champagneGold = Color(0xFFE6C367);
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
-      appBar: AppBar(
-        backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back, color: accentColor),
-          onPressed: () {
-            if (Navigator.canPop(context)) {
-              Navigator.pop(context);
-            } else {
-              context.go('/login');
-            }
-          },
-        ),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 10.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: GestureDetector(
-                    onTap: _pickImage,
-                    child: Stack(
-                      alignment: Alignment.bottomRight,
-                      children: [
-                        Container(
-                          height: 110, 
-                          width: 110,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle, 
-                            color: isDark ? Colors.grey[900] : Colors.grey[100], 
-                            border: Border.all(color: primaryColor.withValues(alpha: 0.4), width: 2.5),
-                          ),
-                          child: ClipOval(
-                            child: _pickedImage != null
-                                ? (kIsWeb 
-                                    ? Image.network(  
-                                        _pickedImage!.path, 
-                                        fit: BoxFit.cover,
-                                        width: 110,
-                                        height: 110,
-                                      )
-                                    : Image.file(     
-                                        File(_pickedImage!.path), 
-                                        fit: BoxFit.cover,
-                                        width: 110,
-                                        height: 110,
-                                      ))
-                                : Icon(
-                                    Icons.person, 
-                                    size: 70, 
-                                    color: primaryColor.withValues(alpha: 0.5)
-                                  ),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentColor = isDark ? const Color(0xFF34D399) : brandEmerald;
+    final surfaceBg = isDark ? const Color(0xFF0F1412) : const Color(0xFFF4F7F6);
+    final cardColor = Theme.of(context).cardColor;
+    final primaryText =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF191919);
+    final secondaryText =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF666666);
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: surfaceBg,
+        body: SingleChildScrollView(
+          child: Column(
+            children: [
+              // 1. EXECUTIVE EMERALD BRAND HEADER + AVATAR PICKER
+              Container(
+                width: double.infinity,
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [deepEmerald, brandEmerald, brightEmerald],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.vertical(
+                    bottom: Radius.circular(32),
+                  ),
+                ),
+                child: Stack(
+                  children: [
+                    Positioned(
+                      top: -40,
+                      right: -30,
+                      child: Container(
+                        width: 170,
+                        height: 170,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(
+                            colors: [
+                              champagneGold.withValues(alpha: 0.22),
+                              Colors.transparent,
+                            ],
                           ),
                         ),
-                        Positioned(
-                          bottom: 0,
-                          right: 0,
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: primaryColor,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: isDark ? const Color(0xFF121212) : Colors.white, 
-                                width: 3
+                      ),
+                    ),
+                    SafeArea(
+                      bottom: false,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
+                        child: Column(
+                          children: [
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: IconButton(
+                                icon: const Icon(
+                                  Icons.arrow_back_rounded,
+                                  color: Colors.white,
+                                ),
+                                onPressed: () {
+                                  if (Navigator.canPop(context)) {
+                                    Navigator.pop(context);
+                                  } else {
+                                    context.go('/login');
+                                  }
+                                },
                               ),
                             ),
-                            child: const Icon(Icons.camera_alt, color: Colors.white, size: 18),
-                          ),
+                            GestureDetector(
+                              onTap: _pickImage,
+                              child: Stack(
+                                alignment: Alignment.bottomRight,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(3),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: champagneGold.withValues(
+                                            alpha: 0.85),
+                                        width: 2,
+                                      ),
+                                    ),
+                                    child: Container(
+                                      height: 86,
+                                      width: 86,
+                                      decoration: const BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: Colors.white,
+                                      ),
+                                      child: ClipOval(
+                                        child: _pickedImage != null
+                                            ? (kIsWeb
+                                                ? Image.network(
+                                                    _pickedImage!.path,
+                                                    fit: BoxFit.cover,
+                                                    width: 86,
+                                                    height: 86,
+                                                  )
+                                                : Image.file(
+                                                    File(_pickedImage!.path),
+                                                    fit: BoxFit.cover,
+                                                    width: 86,
+                                                    height: 86,
+                                                  ))
+                                            : Icon(
+                                                Icons.person_rounded,
+                                                size: 52,
+                                                color: brandEmerald.withValues(
+                                                    alpha: 0.45),
+                                              ),
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    bottom: 2,
+                                    right: 2,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(7),
+                                      decoration: BoxDecoration(
+                                        color: champagneGold,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: deepEmerald,
+                                          width: 2.5,
+                                        ),
+                                      ),
+                                      child: const Icon(
+                                        Icons.camera_alt_rounded,
+                                        color: deepEmerald,
+                                        size: 16,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              _pickedImage == null
+                                  ? 'Tap to Upload Photo'
+                                  : 'Change Profile Photo',
+                              style: AppFonts.meta(
+                                color: champagneGold,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Create Account',
+                              textAlign: TextAlign.center,
+                              style: AppFonts.display(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Join the ASCON Alumni Network',
+                              textAlign: TextAlign.center,
+                              style: AppFonts.bodyCopy(
+                                color: Colors.white.withValues(alpha: 0.82),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text("Tap to Upload Photo", textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: subTextColor, fontWeight: FontWeight.w500)),
-                const SizedBox(height: 20),
-                
-                Text("Create Account",
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.bold,
-                        color: accentColor,
-                        letterSpacing: -0.5)),
-                const SizedBox(height: 4),
-                Text("Join the ASCON Alumni Network",
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 14, color: subTextColor)),
-                const SizedBox(height: 30),
-
-                Text("Account Details",
-                    style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                        color: accentColor)),
-                const SizedBox(height: 10),
-                _buildTextField(
-                    "Full Name", _nameController, Icons.person_outline,
-                    maxLength: 100),
-                const SizedBox(height: 12),
-                _buildTextField(
-                  "Email Address",
-                  _emailController,
-                  Icons.email_outlined,
-                  isEmail: true,
-                  readOnly: widget.googleToken != null,
-                  maxLength: 255,
-                ),
-                const SizedBox(height: 12),
-                _buildTextField(
-                    "Password", _passwordController, Icons.lock_outline,
-                    isPassword: true, maxLength: 72),
-                const SizedBox(height: 12),
-                _buildTextField("Confirm Password", _confirmPasswordController,
-                    Icons.lock_outline,
-                    isPassword: true, maxLength: 72),
-
-                const SizedBox(height: 24),
-                Text("Professional Profile",
-                    style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                        color: accentColor)),
-                const SizedBox(height: 10),
-
-                DropdownButtonFormField<String>(
-                  initialValue: _selectedProgramme,
-                  isExpanded: true,
-                  isDense: true,
-                  dropdownColor: cardColor,
-                  decoration: InputDecoration(
-                    labelText: "Programme Attended",
-                    labelStyle: TextStyle(fontSize: 13, color: subTextColor),
-                    prefixIcon:
-                        Icon(Icons.school_outlined, color: accentColor, size: 20),
-                    filled: true,
-                    fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
-                    border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none),
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 12),
-                  ),
-                  items: _programmeOptions.map((String value) {
-                    return DropdownMenuItem<String>(
-                      value: value,
-                      child: Text(value,
-                          style: TextStyle(fontSize: 14, color: textColor),
-                          overflow: TextOverflow.ellipsis),
-                    );
-                  }).toList(),
-                  onChanged: (newValue) =>
-                      setState(() => _selectedProgramme = newValue),
-                  validator: (value) =>
-                      value == null ? 'Please select a programme' : null,
-                ),
-
-                if (_selectedProgramme == "Other") ...[
-                  const SizedBox(height: 12),
-                  _buildTextField("Specify Programme Name",
-                      _otherProgrammeController, Icons.edit_note,
-                      maxLength: 200),
-                ],
-                const SizedBox(height: 12),
-                _buildTextField("Class Year (e.g. 2023)", _yearController,
-                    Icons.calendar_today_outlined,
-                    isNumber: true, maxLength: 4),
-                const SizedBox(height: 12),
-                _buildTextField(
-                    "Job Title", _jobController, Icons.work_outline,
-                    maxLength: 150),
-                const SizedBox(height: 12),
-                _buildTextField(
-                    "Organization", _orgController, Icons.business_outlined,
-                    maxLength: 200),
-                const SizedBox(height: 12),
-                _buildTextField(
-                  "Short Bio",
-                  _bioController,
-                  Icons.person_outline,
-                  maxLines: 3,
-                  maxLength: 1000,
-                  textInputAction: TextInputAction.newline,
-                ),
-
-                const SizedBox(height: 32),
-
-                SizedBox(
-                  height: 45,
-                  child: ElevatedButton(
-                    onPressed: _isSubmitting ? null : _handleRegister,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primaryColor,
-                      foregroundColor: Colors.white,
-                      elevation: 2,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: const Text("REGISTER",
-                        style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.2)),
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text("Already a member? ",
-                        style: TextStyle(fontSize: 14, color: subTextColor)),
-                    GestureDetector(
-                      onTap: () => context.go('/login'),
-                      child: Text("Login",
-                          style: TextStyle(
-                              color: accentColor,
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold)),
+                      ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
-              ],
-            ),
+              ),
+
+              // 2. STRUCTURED REGISTRATION CARDS
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
+                    child: Form(
+                      key: _formKey,
+                      child: AutofillGroup(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildSectionCard(
+                              title: 'Account Details',
+                              icon: Icons.badge_outlined,
+                              isDark: isDark,
+                              accentColor: accentColor,
+                              cardColor: cardColor,
+                              children: [
+                                _buildTextField(
+                                  "Full Name",
+                                  _nameController,
+                                  Icons.person_outline,
+                                  maxLength: 100,
+                                ),
+                                const SizedBox(height: 12),
+                                _buildTextField(
+                                  "Email Address",
+                                  _emailController,
+                                  Icons.email_outlined,
+                                  isEmail: true,
+                                  readOnly: widget.googleToken != null,
+                                  maxLength: 255,
+                                ),
+                                const SizedBox(height: 12),
+                                _buildTextField(
+                                  "Password",
+                                  _passwordController,
+                                  Icons.lock_outline,
+                                  isPassword: true,
+                                  maxLength: 72,
+                                ),
+                                const SizedBox(height: 12),
+                                _buildTextField(
+                                  "Confirm Password",
+                                  _confirmPasswordController,
+                                  Icons.lock_outline,
+                                  isPassword: true,
+                                  maxLength: 72,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                            _buildSectionCard(
+                              title: 'Professional Profile',
+                              icon: Icons.school_outlined,
+                              isDark: isDark,
+                              accentColor: accentColor,
+                              cardColor: cardColor,
+                              children: [
+                                DropdownButtonFormField<String>(
+                                  initialValue: _selectedProgramme,
+                                  isExpanded: true,
+                                  isDense: true,
+                                  dropdownColor: cardColor,
+                                  decoration: _buildFieldDecoration(
+                                    label: "Programme Attended",
+                                    icon: Icons.school_outlined,
+                                    isDark: isDark,
+                                    accentColor: accentColor,
+                                  ),
+                                  items: _programmeOptions.map((String value) {
+                                    return DropdownMenuItem<String>(
+                                      value: value,
+                                      child: Text(
+                                        value,
+                                        style: AppFonts.bodyCopy(
+                                            color: primaryText),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    );
+                                  }).toList(),
+                                  onChanged: (newValue) => setState(
+                                      () => _selectedProgramme = newValue),
+                                  validator: (value) => value == null
+                                      ? 'Please select a programme'
+                                      : null,
+                                ),
+                                if (_selectedProgramme == "Other") ...[
+                                  const SizedBox(height: 12),
+                                  _buildTextField(
+                                    "Specify Programme Name",
+                                    _otherProgrammeController,
+                                    Icons.edit_note,
+                                    maxLength: 200,
+                                  ),
+                                ],
+                                const SizedBox(height: 12),
+                                _buildTextField(
+                                  "Class Year (e.g. 2023)",
+                                  _yearController,
+                                  Icons.calendar_today_outlined,
+                                  isNumber: true,
+                                  maxLength: 4,
+                                ),
+                                const SizedBox(height: 12),
+                                _buildTextField(
+                                  "Job Title",
+                                  _jobController,
+                                  Icons.work_outline,
+                                  maxLength: 150,
+                                ),
+                                const SizedBox(height: 12),
+                                _buildTextField(
+                                  "Organization",
+                                  _orgController,
+                                  Icons.business_outlined,
+                                  maxLength: 200,
+                                ),
+                                const SizedBox(height: 12),
+                                _buildTextField(
+                                  "Short Bio",
+                                  _bioController,
+                                  Icons.notes_rounded,
+                                  maxLines: 3,
+                                  maxLength: 1000,
+                                  textInputAction: TextInputAction.newline,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 22),
+
+                            // 3. PRIMARY CTA
+                            SizedBox(
+                              height: 42,
+                              child: ElevatedButton(
+                                onPressed:
+                                    _isSubmitting ? null : _handleRegister,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: brandEmerald,
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: const Size.fromHeight(42),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                child: Text(
+                                  "Create Account",
+                                  style: AppFonts.display(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+
+                            // 4. SIGN-IN LINK & FOOTER
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  "Already a member? ",
+                                  style: AppFonts.bodyCopy(
+                                      color: secondaryText),
+                                ),
+                                GestureDetector(
+                                  onTap: () {
+                                    if (_isSubmitting) return;
+                                    if (Navigator.canPop(context)) {
+                                      Navigator.pop(context);
+                                    } else {
+                                      context.go('/login');
+                                    }
+                                  },
+                                  child: Text(
+                                    "Sign In",
+                                    style: AppFonts.bodyCopy(
+                                      color: accentColor,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Administrative Staff College of Nigeria',
+                              textAlign: TextAlign.center,
+                              style: AppFonts.meta(
+                                color: secondaryText.withValues(alpha: 0.75),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  // ✅ ADDED: textInputAction and onSubmitted parameters to support dynamic enter keys
   Widget _buildTextField(
     String label,
     TextEditingController controller,
@@ -513,11 +779,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
     TextInputAction? textInputAction,
     ValueChanged<String>? onSubmitted,
   }) {
-    final subTextColor = Theme.of(context).textTheme.bodyMedium?.color;
-    final textColor = Theme.of(context).textTheme.bodyLarge?.color;
-    final primaryColor = Theme.of(context).primaryColor;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final accentColor = isDark ? Colors.green[300]! : primaryColor;
+    final accentColor =
+        isDark ? const Color(0xFF34D399) : AppTheme.primaryGreen;
+    final primaryText =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF191919);
+    final secondaryText =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF666666);
 
     return TextFormField(
       controller: controller,
@@ -533,7 +801,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   : TextInputType.text),
       maxLines: maxLines,
       maxLength: maxLength,
-      style: TextStyle(fontSize: 14, color: textColor),
+      style: AppFonts.bodyCopy(color: primaryText),
       textInputAction: textInputAction ?? TextInputAction.next,
       onFieldSubmitted: onSubmitted,
       validator: (value) {
@@ -567,22 +835,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
         }
         return null;
       },
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: TextStyle(fontSize: 13, color: subTextColor),
-        prefixIcon: Icon(icon, color: accentColor, size: 20),
+      decoration: _buildFieldDecoration(
+        label: label,
+        icon: icon,
+        isDark: isDark,
+        accentColor: accentColor,
         counterText: maxLines == 1 ? "" : null,
-        filled: true,
-        fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
-        border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide.none),
+        alignLabelWithHint: maxLines > 1,
+        isCompact: maxLines == 1,
         suffixIcon: isPassword
             ? IconButton(
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(
+                  minWidth: 38,
+                  minHeight: 38,
+                ),
                 icon: Icon(
                   _obscurePassword ? Icons.visibility_off : Icons.visibility,
-                  color: Colors.grey,
-                  size: 20,
+                  color: secondaryText,
+                  size: 19,
                 ),
                 onPressed: () =>
                     setState(() => _obscurePassword = !_obscurePassword),

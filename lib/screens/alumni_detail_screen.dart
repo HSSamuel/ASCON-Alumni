@@ -44,13 +44,11 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
   bool _isScrolled = false;
   bool _isLoadingFullProfile = true;
   bool _profileExists = true;
-  bool _copiedAlumniId = false;
 
   late bool _isOnline;
   String? _lastSeen;
 
   StreamSubscription? _statusSubscription;
-  Timer? _copyResetTimer;
 
   Box? get _cacheBox =>
       Hive.isBoxOpen('ascon_cache') ? Hive.box('ascon_cache') : null;
@@ -81,7 +79,6 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
 
   @override
   void dispose() {
-    _copyResetTimer?.cancel();
     _statusSubscription?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
@@ -216,7 +213,6 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
   Future<void> _copyToClipboard(
     String value, {
     required String label,
-    bool isAlumniId = false,
   }) async {
     if (value.trim().isEmpty) return;
     await Clipboard.setData(ClipboardData(text: value));
@@ -224,16 +220,6 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
       HapticFeedback.lightImpact();
     }
     if (!mounted) return;
-
-    if (isAlumniId) {
-      _copyResetTimer?.cancel();
-      setState(() => _copiedAlumniId = true);
-      _copyResetTimer = Timer(const Duration(seconds: 2), () {
-        if (mounted) {
-          setState(() => _copiedAlumniId = false);
-        }
-      });
-    }
 
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -368,8 +354,6 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
     final Color statusColor = PresenceFormatter.getStatusColor(_isOnline);
 
     final String email = _currentAlumniData['email']?.toString().trim() ?? '';
-    final String alumniId =
-        _currentAlumniData['alumniId']?.toString().trim() ?? '';
     final bool isVerified = _currentAlumniData['isVerified'] == true;
 
     final String rawYear =
@@ -615,15 +599,7 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
             fullName: fullName,
             programme: programme,
             yearBadgeText: yearBadgeText,
-            alumniId: alumniId,
             isVerified: isVerified,
-            onCopyId: alumniId.isNotEmpty
-                ? () => _copyToClipboard(
-                      alumniId,
-                      label: 'Alumni ID',
-                      isAlumniId: true,
-                    )
-                : null,
           );
 
           final Widget aboutCard = _buildAboutCard(
@@ -1216,9 +1192,7 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
     required String fullName,
     required String programme,
     required String yearBadgeText,
-    required String alumniId,
     required bool isVerified,
-    required VoidCallback? onCopyId,
   }) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(22),
@@ -1393,94 +1367,6 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
                       height: 1.3,
                     ),
                   ),
-                  if (alumniId.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.24),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.1),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  "ALUMNI ID",
-                                  style: TextStyle(
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 1.1,
-                                    color: Colors.white.withValues(alpha: 0.6),
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  alumniId,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 1.0,
-                                    color: _champagneGold,
-                                    fontFamily: 'monospace',
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (onCopyId != null)
-                            InkWell(
-                              onTap: onCopyId,
-                              borderRadius: BorderRadius.circular(10),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 220),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _copiedAlumniId
-                                      ? const Color(0xFF16A34A)
-                                      : Colors.white.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      _copiedAlumniId
-                                          ? Icons.check_rounded
-                                          : Icons.copy_rounded,
-                                      size: 14,
-                                      color: Colors.white,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      _copiedAlumniId ? "Copied" : "Copy",
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),

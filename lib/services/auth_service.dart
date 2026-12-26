@@ -564,7 +564,6 @@ class AuthService {
       }
 
       if (user['fullName'] != null) await prefs.setString('user_name', user['fullName']);
-      if (user['alumniId'] != null) await prefs.setString('alumni_id', user['alumniId']);
     } catch (e) {
       debugPrint("⚠️ Session Save Error: $e");
     }

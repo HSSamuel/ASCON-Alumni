@@ -530,10 +530,8 @@ class EditorialRichContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final baseStyle = AppFonts.text(
-      fontSize: 15,
-      height: 1.65,
-      color: isDark ? Colors.grey[300] : const Color(0xFF374151),
+    final baseStyle = AppFonts.bodyCopy(
+      color: isDark ? const Color(0xFFE5E7EB) : const Color(0xFF191919),
     );
 
     final paragraphs = text.split('\n');

@@ -396,13 +396,11 @@ class DirectoryNotifier extends StateNotifier<DirectoryState> {
       final year = (user['yearOfAttendance'] ?? '').toString().toLowerCase();
       final job = (user['jobTitle'] ?? '').toString().toLowerCase();
       final prog = (user['programmeTitle'] ?? '').toString().toLowerCase();
-      final alumniId = (user['alumniId'] ?? '').toString().toLowerCase();
       return name.contains(lowerQuery) ||
           org.contains(lowerQuery) ||
           year.contains(lowerQuery) ||
           job.contains(lowerQuery) ||
-          prog.contains(lowerQuery) ||
-          alumniId.contains(lowerQuery);
+          prog.contains(lowerQuery);
     }).toList();
 
     state = state.copyWith(

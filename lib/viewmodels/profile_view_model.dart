@@ -144,7 +144,6 @@ class ProfileNotifier extends StateNotifier<ProfileState> {
             'canEdit': profile['canEdit'] ?? existingCached['canEdit'] ?? false,
             'profilePicture':
                 profile['profilePicture'] ?? existingCached['profilePicture'],
-            'alumniId': profile['alumniId'] ?? existingCached['alumniId'],
             'yearOfAttendance': profile['yearOfAttendance'] ??
                 existingCached['yearOfAttendance'],
             'programmeTitle':

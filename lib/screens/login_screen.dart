@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart'; 
-import 'package:go_router/go_router.dart'; 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config/theme.dart';
 import '../services/auth_service.dart';
 import '../services/notification_service.dart'; 
 import '../services/socket_service.dart'; 
@@ -279,119 +281,484 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  InputDecoration _buildFieldDecoration({
+    required String label,
+    required IconData icon,
+    required bool isDark,
+    required Color accentColor,
+    Widget? suffixIcon,
+  }) {
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.12)
+        : const Color(0xFFE2E8F0);
+    final fillColor =
+        isDark ? const Color(0xFF1D2622) : const Color(0xFFF8FAFC);
+
+    return InputDecoration(
+      labelText: label,
+      labelStyle: AppFonts.bodyCopy(
+        color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF666666),
+      ),
+      floatingLabelStyle: AppFonts.body(
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+        color: accentColor,
+      ),
+      isDense: true,
+      prefixIcon: Icon(icon, color: accentColor, size: 19),
+      prefixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 38),
+      suffixIcon: suffixIcon,
+      suffixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 38),
+      filled: true,
+      fillColor: fillColor,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: borderColor, width: 1),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: borderColor, width: 1),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: accentColor, width: 1.5),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    const Color deepEmerald = Color(0xFF0B3521);
+    const Color brandEmerald = AppTheme.primaryGreen;
+    const Color brightEmerald = Color(0xFF257048);
+    const Color champagneGold = Color(0xFFE6C367);
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryColor = Theme.of(context).primaryColor;
-    final accentColor = isDark ? Colors.green[300]! : primaryColor;
-    final subTextColor = Theme.of(context).textTheme.bodyMedium?.color;
-    final bool isAnyLoading = _isEmailLoading; 
+    final accentColor = isDark ? const Color(0xFF34D399) : brandEmerald;
+    final surfaceBg = isDark ? const Color(0xFF0F1412) : const Color(0xFFF4F7F6);
+    final cardColor = Theme.of(context).cardColor;
+    final primaryText =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF191919);
+    final secondaryText =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF666666);
+    final bool isAnyLoading = _isEmailLoading;
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 16.0),
-            child: Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Column(
-                children: [
-                  Center(
-                    child: Container(
-                      height: 90, width: 90,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle, color: Colors.white, 
-                      ),
-                      child: ClipOval(child: Image.asset('assets/logo.png', fit: BoxFit.cover, errorBuilder: (c, o, s) => Icon(Icons.school, size: 70, color: primaryColor))),
-                    ),
-                  ),
-                  const SizedBox(height: 16), 
-                  Text('Welcome Back', style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: accentColor, letterSpacing: -0.5)),
-                  const SizedBox(height: 4),
-                  Text('Sign in to access your alumni network', style: TextStyle(fontSize: 14, color: subTextColor)),
-                  const SizedBox(height: 28), 
-
-                  TextFormField(
-                    controller: _emailController, 
-                    enabled: !isAnyLoading,
-                    keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.next, // Push to the next field
-                    decoration: InputDecoration(
-                      labelText: 'Email Address', prefixIcon: Icon(Icons.email_outlined, color: accentColor, size: 20),
-                      filled: true, 
-                      fillColor: isDark ? Colors.grey[900] : Colors.grey[100], 
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                    )
-                  ),
-                  const SizedBox(height: 12), 
-                  TextFormField(
-                    controller: _passwordController, 
-                    enabled: !isAnyLoading, 
-                    obscureText: _obscurePassword,
-                    textInputAction: TextInputAction.done, // Converts enter key to done/submit
-                    onFieldSubmitted: (_) { // Execute Login on Enter
-                      if (!isAnyLoading) loginUser();
-                    },
-                    decoration: InputDecoration(
-                      labelText: 'Password', prefixIcon: Icon(Icons.lock_outline, color: accentColor, size: 20),
-                      filled: true, 
-                      fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                      suffixIcon: IconButton(icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility, color: Colors.grey, size: 20), onPressed: () => setState(() => _obscurePassword = !_obscurePassword)),
-                    ),
-                  ),
-                  
-                  Align(alignment: Alignment.centerRight, child: TextButton(onPressed: isAnyLoading ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ForgotPasswordScreen())), child: Text("Forgot Password?", style: TextStyle(color: accentColor, fontWeight: FontWeight.bold, fontSize: 13)))),
-                  const SizedBox(height: 8),
-
-                  Row(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: surfaceBg,
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            return SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: IntrinsicHeight(
+                  child: Column(
                     children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 45, 
-                          child: ElevatedButton(
-                            onPressed: isAnyLoading ? null : loginUser, 
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: primaryColor, foregroundColor: Colors.white, 
-                              elevation: 2, 
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
-                            ), 
-                            child: _isEmailLoading 
-                              ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) 
-                              : const Text('LOGIN', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, letterSpacing: 1.2)) 
-                          )
+                      // 1. EXECUTIVE EMERALD BRAND HEADER
+                      Container(
+                        width: double.infinity,
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [deepEmerald, brandEmerald, brightEmerald],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          borderRadius: BorderRadius.vertical(
+                            bottom: Radius.circular(32),
+                          ),
+                        ),
+                        child: Stack(
+                          alignment: Alignment.topCenter,
+                          children: [
+                            Positioned(
+                              top: -40,
+                              right: -30,
+                              child: Container(
+                                width: 170,
+                                height: 170,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: RadialGradient(
+                                    colors: [
+                                      champagneGold.withValues(alpha: 0.22),
+                                      Colors.transparent,
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SafeArea(
+                              bottom: false,
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(24, 24, 24, 34),
+                                child: Column(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(3),
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: champagneGold.withValues(
+                                              alpha: 0.8),
+                                          width: 1.8,
+                                        ),
+                                      ),
+                                      child: Container(
+                                        width: 72,
+                                        height: 72,
+                                        padding: const EdgeInsets.all(4),
+                                        decoration: const BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: Colors.white,
+                                        ),
+                                        child: ClipOval(
+                                          child: Image.asset(
+                                            'assets/logo.png',
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, __, ___) =>
+                                                const Icon(
+                                              Icons.school_rounded,
+                                              size: 38,
+                                              color: brandEmerald,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 14),
+                                    Text(
+                                      'ASCON ALUMNI NETWORK',
+                                      style: AppFonts.text(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 1.5,
+                                        color: champagneGold,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Welcome Back',
+                                      style: AppFonts.display(
+                                        fontSize: 24,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Sign in to access your alumni network',
+                                      textAlign: TextAlign.center,
+                                      style: AppFonts.bodyCopy(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.82),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      if (_canCheckBiometrics) ...[
-                        const SizedBox(width: 12),
-                        Container(
-                          height: 45, width: 45, 
-                          decoration: BoxDecoration(
-                            color: isDark ? Colors.grey[900] : Colors.grey[100],
-                            borderRadius: BorderRadius.circular(12),
+
+                      // 2. STRUCTURED SIGN-IN FORM CARD
+                      Expanded(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(20, 20, 20, 20),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.fromLTRB(
+                                        20, 22, 20, 20),
+                                    decoration: BoxDecoration(
+                                      color: cardColor,
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                        color: isDark
+                                            ? Colors.white
+                                                .withValues(alpha: 0.08)
+                                            : const Color(0xFFE2E8F0),
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(
+                                            alpha: isDark ? 0.25 : 0.05,
+                                          ),
+                                          blurRadius: 20,
+                                          offset: const Offset(0, 8),
+                                        ),
+                                      ],
+                                    ),
+                                    child: AutofillGroup(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          TextFormField(
+                                            controller: _emailController,
+                                            enabled: !isAnyLoading,
+                                            keyboardType:
+                                                TextInputType.emailAddress,
+                                            autofillHints: const [
+                                              AutofillHints.email,
+                                            ],
+                                            textInputAction:
+                                                TextInputAction.next,
+                                            style: AppFonts.bodyCopy(
+                                              color: primaryText,
+                                            ),
+                                            decoration: _buildFieldDecoration(
+                                              label: 'Email Address',
+                                              icon: Icons.email_outlined,
+                                              isDark: isDark,
+                                              accentColor: accentColor,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 14),
+                                          TextFormField(
+                                            controller: _passwordController,
+                                            enabled: !isAnyLoading,
+                                            obscureText: _obscurePassword,
+                                            autofillHints: const [
+                                              AutofillHints.password,
+                                            ],
+                                            textInputAction:
+                                                TextInputAction.done,
+                                            onFieldSubmitted: (_) {
+                                              if (!isAnyLoading) loginUser();
+                                            },
+                                            style: AppFonts.bodyCopy(
+                                              color: primaryText,
+                                            ),
+                                            decoration: _buildFieldDecoration(
+                                              label: 'Password',
+                                              icon: Icons.lock_outline,
+                                              isDark: isDark,
+                                              accentColor: accentColor,
+                                              suffixIcon: IconButton(
+                                                padding: EdgeInsets.zero,
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  minWidth: 38,
+                                                  minHeight: 38,
+                                                ),
+                                                icon: Icon(
+                                                  _obscurePassword
+                                                      ? Icons.visibility_off
+                                                      : Icons.visibility,
+                                                  color: secondaryText,
+                                                  size: 19,
+                                                ),
+                                                onPressed: () => setState(() =>
+                                                    _obscurePassword =
+                                                        !_obscurePassword),
+                                              ),
+                                            ),
+                                          ),
+                                          Align(
+                                            alignment: Alignment.centerRight,
+                                            child: TextButton(
+                                              style: TextButton.styleFrom(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 4,
+                                                  vertical: 8,
+                                                ),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize:
+                                                    MaterialTapTargetSize
+                                                        .shrinkWrap,
+                                              ),
+                                              onPressed: isAnyLoading
+                                                  ? null
+                                                  : () => Navigator.push(
+                                                        context,
+                                                        MaterialPageRoute(
+                                                          builder: (_) =>
+                                                              const ForgotPasswordScreen(),
+                                                        ),
+                                                      ),
+                                              child: Text(
+                                                "Forgot Password?",
+                                                style: AppFonts.body(
+                                                  color: accentColor,
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 12),
+
+                                          // 3. COHESIVE CTA ROW
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: SizedBox(
+                                                  height: 48,
+                                                  child: ElevatedButton(
+                                                    onPressed: isAnyLoading
+                                                        ? null
+                                                        : loginUser,
+                                                    style: ElevatedButton
+                                                        .styleFrom(
+                                                      backgroundColor:
+                                                          brandEmerald,
+                                                      foregroundColor:
+                                                          Colors.white,
+                                                      elevation: 0,
+                                                      shape:
+                                                          RoundedRectangleBorder(
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(14),
+                                                      ),
+                                                    ),
+                                                    child: _isEmailLoading
+                                                        ? const SizedBox(
+                                                            height: 20,
+                                                            width: 20,
+                                                            child:
+                                                                CircularProgressIndicator(
+                                                              color:
+                                                                  Colors.white,
+                                                              strokeWidth: 2,
+                                                            ),
+                                                          )
+                                                        : Text(
+                                                            'Sign In',
+                                                            style:
+                                                                AppFonts.display(
+                                                              fontSize: 15,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600,
+                                                              color:
+                                                                  Colors.white,
+                                                            ),
+                                                          ),
+                                                  ),
+                                                ),
+                                              ),
+                                              if (_canCheckBiometrics) ...[
+                                                const SizedBox(width: 10),
+                                                SizedBox(
+                                                  height: 48,
+                                                  width: 48,
+                                                  child: OutlinedButton(
+                                                    onPressed: isAnyLoading
+                                                        ? null
+                                                        : _handleBiometricLogin,
+                                                    style: OutlinedButton
+                                                        .styleFrom(
+                                                      padding: EdgeInsets.zero,
+                                                      backgroundColor:
+                                                          accentColor
+                                                              .withValues(
+                                                        alpha:
+                                                            isDark ? 0.14 : 0.08,
+                                                      ),
+                                                      side: BorderSide(
+                                                        color: accentColor
+                                                            .withValues(
+                                                          alpha: 0.45,
+                                                        ),
+                                                        width: 1.5,
+                                                      ),
+                                                      shape:
+                                                          RoundedRectangleBorder(
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(14),
+                                                      ),
+                                                    ),
+                                                    child: Icon(
+                                                      Icons.fingerprint_rounded,
+                                                      color: accentColor,
+                                                      size: 24,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+
+                                  // 4. BOTTOM SIGN-UP & INSTITUTIONAL ANCHOR
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                        top: 14, bottom: 8),
+                                    child: Column(
+                                      children: [
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Text(
+                                              "New here? ",
+                                              style: AppFonts.bodyCopy(
+                                                color: secondaryText,
+                                              ),
+                                            ),
+                                            GestureDetector(
+                                              onTap: () {
+                                                if (!isAnyLoading) {
+                                                  Navigator.push(
+                                                    context,
+                                                    MaterialPageRoute(
+                                                      builder: (_) =>
+                                                          const RegisterScreen(),
+                                                    ),
+                                                  );
+                                                }
+                                              },
+                                              child: Text(
+                                                "Create Account",
+                                                style: AppFonts.bodyCopy(
+                                                  color: accentColor,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 12),
+                                        Text(
+                                          'Administrative Staff College of Nigeria',
+                                          textAlign: TextAlign.center,
+                                          style: AppFonts.meta(
+                                            color: secondaryText.withValues(
+                                                alpha: 0.75),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                          child: IconButton(icon: Icon(Icons.fingerprint, color: accentColor, size: 24), onPressed: isAnyLoading ? null : _handleBiometricLogin),
-                        )
-                      ]
+                        ),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 16), 
-
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center, 
-                    children: [
-                      Text("New here? ", style: TextStyle(fontSize: 14, color: subTextColor)), 
-                      GestureDetector(
-                        onTap: () { if (!isAnyLoading) Navigator.push(context, MaterialPageRoute(builder: (_) => const RegisterScreen())); }, 
-                        child: Text("Create Account", style: TextStyle(color: accentColor, fontWeight: FontWeight.bold, fontSize: 14))
-                      )
-                    ]
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );

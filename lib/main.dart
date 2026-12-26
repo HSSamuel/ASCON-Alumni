@@ -1081,8 +1081,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           darkTheme: AppTheme.darkTheme,
           themeMode: currentMode,
           builder: (context, child) {
-            return WebDownloadBanner(
-              child: child ?? const SizedBox.shrink(),
+            final mq = MediaQuery.of(context);
+            return MediaQuery(
+              data: mq.copyWith(
+                textScaler: mq.textScaler.clamp(
+                  minScaleFactor: 0.9,
+                  maxScaleFactor: 1.2,
+                ),
+              ),
+              child: WebDownloadBanner(
+                child: child ?? const SizedBox.shrink(),
+              ),
             );
           },
         );
