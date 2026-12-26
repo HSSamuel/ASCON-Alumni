@@ -1,8 +1,10 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import 'package:intl/intl.dart';
-import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/chat_objects.dart';
@@ -13,73 +15,111 @@ class MessageBubble extends ConsumerWidget {
   final ChatMessage msg;
   final String myUserId;
   final bool isMe;
+  final bool isGroup;
   final bool isDark;
   final Color primaryColor;
   final bool isSelectionMode;
   final bool isSelected;
   final String? playingMessageId;
+  final String? pausedMessageId;
   final Duration currentPosition;
   final Duration totalDuration;
   final String? downloadingFileId;
   final bool isAdmin;
+  final bool isCurrentUserAdmin;
   final bool showSenderName;
-  final double? uploadProgress; 
-  
+  final double? uploadProgress;
+
   final Function(String) onSwipeReply;
   final Function(String) onToggleSelection;
   final Function(String, String) onReply;
   final Function(String) onEdit;
-  final Function(String, bool) onDelete; 
+  final Function(String, bool) onDelete;
   final Function(String) onPlayAudio;
   final Function(String, String) onPauseAudio;
   final Function(Duration) onSeekAudio;
   final Function(String, String) onDownloadFile;
-  final Function(String, String) onReact; 
+  final Function(String, String) onReact;
+  final Function(String)? onRetry;
+  final Function(String)? onDismissFailed;
 
   const MessageBubble({
-    super.key, required this.msg, required this.myUserId, required this.isMe, required this.isDark, required this.primaryColor,
-    required this.isSelectionMode, required this.isSelected, required this.playingMessageId, required this.currentPosition, required this.totalDuration,
-    required this.downloadingFileId, required this.isAdmin, required this.showSenderName, this.uploadProgress,
-    required this.onSwipeReply, required this.onToggleSelection, required this.onReply, required this.onEdit, required this.onDelete,
-    required this.onPlayAudio, required this.onPauseAudio, required this.onSeekAudio, required this.onDownloadFile, required this.onReact
+    super.key,
+    required this.msg,
+    required this.myUserId,
+    required this.isMe,
+    this.isGroup = false,
+    required this.isDark,
+    required this.primaryColor,
+    required this.isSelectionMode,
+    required this.isSelected,
+    required this.playingMessageId,
+    this.pausedMessageId,
+    required this.currentPosition,
+    required this.totalDuration,
+    required this.downloadingFileId,
+    required this.isAdmin,
+    this.isCurrentUserAdmin = false,
+    required this.showSenderName,
+    this.uploadProgress,
+    required this.onSwipeReply,
+    required this.onToggleSelection,
+    required this.onReply,
+    required this.onEdit,
+    required this.onDelete,
+    required this.onPlayAudio,
+    required this.onPauseAudio,
+    required this.onSeekAudio,
+    required this.onDownloadFile,
+    required this.onReact,
+    this.onRetry,
+    this.onDismissFailed,
   });
 
   void _showOptions(BuildContext context) {
-    final bool isDeletedContent = msg.isDeleted || msg.text.contains("This message was deleted");
-    final emojis = ['👍', '❤️', '😂', '😮', '😢', '🙏']; 
+    final bool isDeletedContent = msg.isDeleted;
+    final bool isPersisted = msg.status != MessageStatus.sending &&
+        msg.status != MessageStatus.error;
+    final emojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (!isDeletedContent)
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+            if (!isDeletedContent && isPersisted)
               Container(
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: emojis.map((e) => GestureDetector(
-                    onTap: () { 
-                      Navigator.pop(ctx); 
-                      onReact(msg.id, e); 
-                    },
-                    child: Text(e, style: const TextStyle(fontSize: 28)),
-                  )).toList()
+                  children: emojis
+                      .map((e) => GestureDetector(
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              onReact(msg.id, e);
+                            },
+                            child: Text(e, style: const TextStyle(fontSize: 28)),
+                          ))
+                      .toList(),
                 ),
               ),
-            if (!isDeletedContent) const Divider(height: 1),
+            if (!isDeletedContent && isPersisted) const Divider(height: 1),
 
             if (!isDeletedContent) ...[
-              ListTile(
-                leading: const Icon(Icons.reply),
-                title: const Text("Reply"),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  onReply(msg.id, msg.text);
-                },
-              ),
-              if (isMe && msg.type == 'text')
+              if (isPersisted)
+                ListTile(
+                  leading: const Icon(Icons.reply),
+                  title: const Text("Reply"),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onReply(msg.id, msg.text);
+                  },
+                ),
+              if (isPersisted && isMe && msg.type == 'text')
                 ListTile(
                   leading: const Icon(Icons.edit),
                   title: const Text("Edit"),
@@ -88,45 +128,90 @@ class MessageBubble extends ConsumerWidget {
                     onEdit(msg.id);
                   },
                 ),
+              if (msg.text.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.copy),
+                  title: const Text("Copy"),
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: msg.text));
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text("Message copied"),
+                        duration: Duration(seconds: 1),
+                      ),
+                    );
+                  },
+                ),
+              if (isPersisted)
+                ListTile(
+                  leading: const Icon(Icons.check_box_outlined),
+                  title: const Text("Select"),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onToggleSelection(msg.id);
+                  },
+                ),
+            ],
+
+            if (isPersisted) ...[
+              const Divider(),
+              if ((isMe || isCurrentUserAdmin) && !isDeletedContent)
+                ListTile(
+                  leading: const Icon(Icons.delete_forever_rounded,
+                      color: Color(0xFFF43F5E)),
+                  title: const Text("Delete for Everyone"),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onDelete(msg.id, true);
+                  },
+                ),
               ListTile(
-                leading: const Icon(Icons.copy),
-                title: const Text("Copy"),
+                leading: const Icon(Icons.delete_outline_rounded,
+                    color: Color(0xFFF43F5E)),
+                title:
+                    Text(isDeletedContent ? "Clear Trace" : "Delete for Me"),
                 onTap: () {
                   Navigator.pop(ctx);
+                  onDelete(msg.id, false);
                 },
               ),
             ],
-            
-            const Divider(),
 
-            if (isMe && !isDeletedContent)
-              ListTile(
-                leading: const Icon(Icons.delete_forever, color: Colors.red),
-                title: const Text("Delete for Everyone"),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  onDelete(msg.id, true); 
-                },
-              ),
-            
-            ListTile(
-              leading: const Icon(Icons.delete_outline, color: Colors.red),
-              title: Text(isDeletedContent ? "Clear Trace" : "Delete for Me"),
-              onTap: () {
-                Navigator.pop(ctx);
-                onDelete(msg.id, false); 
-              },
-            ),
-          ],
+            if (msg.status == MessageStatus.error) ...[
+              const Divider(),
+              if (onRetry != null)
+                ListTile(
+                  leading: Icon(Icons.refresh_rounded, color: primaryColor),
+                  title: const Text("Retry Sending"),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onRetry!(msg.id);
+                  },
+                ),
+              if (onDismissFailed != null)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline_rounded,
+                      color: Color(0xFFF43F5E)),
+                  title: const Text("Remove Failed Message"),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onDismissFailed!(msg.id);
+                  },
+                ),
+            ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) { 
-    final time = DateFormat('h:mm a').format(msg.createdAt);
-    final bool isDeletedMessage = msg.isDeleted || msg.text.contains("This message was deleted");
+  Widget build(BuildContext context, WidgetRef ref) {
+    final time = DateFormat('h:mm a').format(msg.createdAt.toLocal());
+    final bool isDeletedMessage = msg.isDeleted;
+    final Color receivedAccent = isDark ? Colors.green[300]! : primaryColor;
 
     IconData statusIcon;
     Color statusColor;
@@ -145,27 +230,51 @@ class MessageBubble extends ConsumerWidget {
         statusColor = Colors.grey;
         break;
       case MessageStatus.read:
-        statusIcon = Icons.done_all;
-        statusColor = Colors.blue;
+        statusIcon = Icons.done_all_rounded;
+        statusColor = const Color(0xFF10B981);
         break;
       case MessageStatus.error:
-        statusIcon = Icons.error_outline;
-        statusColor = Colors.red;
+        statusIcon = Icons.error_outline_rounded;
+        statusColor = const Color(0xFFF43F5E);
         break;
     }
 
+    final bool canSwipeReply = !isDeletedMessage &&
+        msg.status != MessageStatus.sending &&
+        msg.status != MessageStatus.error;
+    final double maxBubbleWidth =
+        (MediaQuery.sizeOf(context).width * 0.76).clamp(240.0, 520.0);
+    final bool isCompactMedia = msg.type == 'image' &&
+        !isDeletedMessage &&
+        msg.replyToId == null &&
+        msg.text.isEmpty;
+
     return Dismissible(
       key: Key(msg.id),
-      direction: DismissDirection.startToEnd,
-      confirmDismiss: (d) async { onSwipeReply(msg.id); return false; },
-      background: Container(alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 20), color: Colors.transparent, child: Icon(Icons.reply, color: primaryColor)),
+      direction: canSwipeReply
+          ? DismissDirection.startToEnd
+          : DismissDirection.none,
+      confirmDismiss: (d) async {
+        if (canSwipeReply) onSwipeReply(msg.id);
+        return false;
+      },
+      background: Container(
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.only(left: 20),
+        color: Colors.transparent,
+        child: Icon(Icons.reply_rounded, color: primaryColor),
+      ),
       child: GestureDetector(
-        onLongPress: () => isSelectionMode ? onToggleSelection(msg.id) : _showOptions(context),
-        onTap: () { 
-          if (isSelectionMode) onToggleSelection(msg.id); 
+        onLongPress: () => isSelectionMode
+            ? onToggleSelection(msg.id)
+            : _showOptions(context),
+        onTap: () {
+          if (isSelectionMode) onToggleSelection(msg.id);
         },
         child: Container(
-          color: isSelected ? primaryColor.withOpacity(0.3) : Colors.transparent,
+          color: isSelected
+              ? primaryColor.withValues(alpha: 0.22)
+              : Colors.transparent,
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Align(
             alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -173,98 +282,206 @@ class MessageBubble extends ConsumerWidget {
               clipBehavior: Clip.none,
               children: [
                 ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+                  constraints: BoxConstraints(maxWidth: maxBubbleWidth),
                   child: Column(
-                    crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                    crossAxisAlignment: isMe
+                        ? CrossAxisAlignment.end
+                        : CrossAxisAlignment.start,
                     children: [
                       if (showSenderName && !isMe)
-                        Padding(padding: const EdgeInsets.only(left: 12, bottom: 4), child: Text(msg.senderName ?? "User", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.orange[800]))),
-                      
+                        Padding(
+                          padding: const EdgeInsets.only(left: 12, bottom: 4),
+                          child: Text(
+                            msg.senderName ?? "User",
+                            style: AppFonts.text(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDark
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFF047857),
+                            ),
+                          ),
+                        ),
                       Container(
-                        padding: const EdgeInsets.all(12),
+                        padding: isCompactMedia
+                            ? const EdgeInsets.all(6)
+                            : const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 11),
                         decoration: BoxDecoration(
-                          gradient: isMe 
-                              ? (isDeletedMessage 
-                                  ? LinearGradient(colors: [Colors.grey[400]!, Colors.grey[600]!]) 
-                                  : LinearGradient(colors: [primaryColor, primaryColor.withOpacity(0.85)], begin: Alignment.topLeft, end: Alignment.bottomRight))
+                          gradient: isMe
+                              ? (isDeletedMessage
+                                  ? LinearGradient(
+                                      colors: [
+                                        Colors.grey[400]!,
+                                        Colors.grey[600]!,
+                                      ],
+                                    )
+                                  : const LinearGradient(
+                                      colors: [
+                                        Color(0xFF1B5E3A),
+                                        Color(0xFF14532D),
+                                      ],
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                    ))
                               : null,
-                          color: isMe 
-                              ? null 
-                              : (isDeletedMessage 
-                                  ? (isDark ? Colors.grey[800] : Colors.grey[300]) 
-                                  : (isDark ? Colors.grey[800] : Colors.white)),
+                          color: isMe
+                              ? null
+                              : (isDeletedMessage
+                                  ? (isDark
+                                      ? Colors.grey[800]
+                                      : Colors.grey[300])
+                                  : Theme.of(context).cardColor),
+                          border: isMe
+                              ? null
+                              : Border.all(
+                                  color: isDark
+                                      ? Colors.white.withValues(alpha: 0.08)
+                                      : const Color(0xFFE2E8F0),
+                                ),
                           borderRadius: BorderRadius.only(
                             topLeft: const Radius.circular(18),
                             topRight: const Radius.circular(18),
-                            bottomLeft: isMe ? const Radius.circular(18) : const Radius.circular(4),
-                            bottomRight: isMe ? const Radius.circular(4) : const Radius.circular(18),
+                            bottomLeft: isMe
+                                ? const Radius.circular(18)
+                                : const Radius.circular(5),
+                            bottomRight: isMe
+                                ? const Radius.circular(5)
+                                : const Radius.circular(18),
                           ),
-                          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 4, offset: const Offset(0, 2))]
+                          boxShadow: [
+                            if (!isDark)
+                              BoxShadow(
+                                color: const Color(0xFF0F172A)
+                                    .withValues(alpha: 0.04),
+                                blurRadius: 6,
+                                offset: const Offset(0, 2),
+                              ),
+                          ],
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (msg.replyToId != null && !isDeletedMessage) 
+                            if (msg.replyToId != null && !isDeletedMessage)
                               Container(
                                 margin: const EdgeInsets.only(bottom: 8),
                                 padding: const EdgeInsets.all(8),
                                 decoration: BoxDecoration(
-                                  color: isMe ? Colors.white.withOpacity(0.15) : (isDark ? Colors.grey[700] : Colors.black.withOpacity(0.05)), 
-                                  borderRadius: BorderRadius.circular(8), 
-                                  border: Border(left: BorderSide(color: isMe ? Colors.white : primaryColor, width: 4))
+                                  color: isMe
+                                      ? Colors.white.withValues(alpha: 0.14)
+                                      : (isDark
+                                          ? Colors.white.withValues(alpha: 0.06)
+                                          : const Color(0xFFF1F5F9)),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border(
+                                    left: BorderSide(
+                                      color: isMe
+                                          ? const Color(0xFF6EE7B7)
+                                          : receivedAccent,
+                                      width: 3.5,
+                                    ),
+                                  ),
                                 ),
                                 child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start, 
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      msg.replyToSenderName ?? "Reply", 
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold, 
-                                        fontSize: 12, 
-                                        color: isMe ? Colors.white : (isDark ? Colors.white : primaryColor)
-                                      )
-                                    ), 
+                                      msg.replyToSenderName ?? "Reply",
+                                      style: AppFonts.text(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12,
+                                        color: isMe
+                                            ? Colors.white
+                                            : (isDark
+                                                ? Colors.white
+                                                : primaryColor),
+                                      ),
+                                    ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      msg.replyToText ?? "Message", 
-                                      maxLines: 1, 
-                                      overflow: TextOverflow.ellipsis, 
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: isMe ? Colors.white.withOpacity(0.9) : (isDark ? Colors.white70 : Colors.black87)
-                                      )
-                                    )
-                                  ]
+                                      msg.replyToText ?? "Message",
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppFonts.text(
+                                        fontSize: 11.5,
+                                        color: isMe
+                                            ? Colors.white
+                                                .withValues(alpha: 0.88)
+                                            : (isDark
+                                                ? Colors.white70
+                                                : const Color(0xFF475569)),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            
-                            if ((msg.fileUrl != null || msg.localBytes != null) && !isDeletedMessage)
-                               _buildMediaContent(context, ref), 
+
+                            if (((msg.fileUrl != null && msg.fileUrl!.isNotEmpty) ||
+                                    msg.localBytes != null) &&
+                                !isDeletedMessage)
+                              _buildMediaContent(context, ref),
 
                             if (msg.text.isNotEmpty)
                               Padding(
-                                padding: (msg.type == 'image' || msg.type == 'file' || msg.type == 'audio') ? const EdgeInsets.only(top: 8) : EdgeInsets.zero,
+                                padding: (msg.type == 'image' ||
+                                        msg.type == 'file' ||
+                                        msg.type == 'audio')
+                                    ? const EdgeInsets.only(top: 8)
+                                    : EdgeInsets.zero,
                                 child: Text(
-                                  msg.text, 
-                                  style: GoogleFonts.lato(
-                                    fontSize: 15, 
-                                    fontStyle: isDeletedMessage ? FontStyle.italic : FontStyle.normal,
-                                    color: isMe 
-                                      ? (isDeletedMessage ? Colors.white70 : Colors.white) 
-                                      : (isDark ? (isDeletedMessage ? Colors.grey : Colors.white) : (isDeletedMessage ? Colors.grey[600] : Colors.black87))
-                                  )
+                                  msg.text,
+                                  style: AppFonts.text(
+                                    fontSize: 15,
+                                    fontStyle: isDeletedMessage
+                                        ? FontStyle.italic
+                                        : FontStyle.normal,
+                                    color: isMe
+                                        ? (isDeletedMessage
+                                            ? Colors.white70
+                                            : Colors.white)
+                                        : (isDark
+                                            ? (isDeletedMessage
+                                                ? Colors.grey
+                                                : Colors.white)
+                                            : (isDeletedMessage
+                                                ? Colors.grey[600]
+                                                : Colors.black87)),
+                                  ),
                                 ),
                               ),
                           ],
                         ),
                       ),
                       Padding(
-                        padding: const EdgeInsets.only(top: 4, right: 4, left: 4, bottom: 8), 
+                        padding: EdgeInsets.only(
+                          top: msg.reactions.isNotEmpty ? 16 : 4,
+                          right: 4,
+                          left: 4,
+                          bottom: 8,
+                        ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(time, style: TextStyle(fontSize: 10, color: Colors.grey[600])),
-                            if (isMe) ...[const SizedBox(width: 4), Icon(statusIcon, size: 16, color: statusColor)],
+                            if (msg.isEdited && !isDeletedMessage) ...[
+                              Text(
+                                "Edited • ",
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontStyle: FontStyle.italic,
+                                  color: Colors.grey[500],
+                                ),
+                              ),
+                            ],
+                            Text(time,
+                                style: TextStyle(
+                                    fontSize: 10, color: Colors.grey[600])),
+                            if (isMe &&
+                                (!isGroup ||
+                                    msg.status == MessageStatus.sending ||
+                                    msg.status == MessageStatus.error)) ...[
+                              const SizedBox(width: 4),
+                              Icon(statusIcon, size: 16, color: statusColor),
+                            ],
                           ],
                         ),
                       ),
@@ -274,25 +491,49 @@ class MessageBubble extends ConsumerWidget {
 
                 if (msg.reactions.isNotEmpty)
                   Positioned(
-                    bottom: -5,
-                    left: isMe ? null : 15,
-                    right: isMe ? 15 : null,
+                    bottom: 24,
+                    left: isMe ? null : 12,
+                    right: isMe ? 12 : null,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: Theme.of(context).cardColor,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.grey.withOpacity(0.3)),
-                        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 2, offset: const Offset(0, 1))],
+                        border: Border.all(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.14)
+                              : const Color(0xFFE2E8F0),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ],
                       ),
                       child: Row(
                         children: [
-                          ...msg.reactions.take(3).map((r) => Text(r['emoji'] ?? '👍', style: const TextStyle(fontSize: 12))),
-                          if (msg.reactions.length > 1) 
-                              Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: Text('${msg.reactions.length}', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey)),
-                              )
+                          ...msg.reactions
+                              .whereType()
+                              .map((r) => r['emoji']?.toString() ?? '👍')
+                              .toSet()
+                              .take(3)
+                              .map((emoji) => Text(emoji,
+                                  style: const TextStyle(fontSize: 12))),
+                          if (msg.reactions.length > 1)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 4),
+                              child: Text(
+                                '${msg.reactions.length}',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -307,72 +548,134 @@ class MessageBubble extends ConsumerWidget {
 
   Widget _buildMediaContent(BuildContext context, WidgetRef ref) { 
     if (msg.type == 'image') {
-      
-      final bool isInvalidUrl = msg.fileUrl != null && 
-        (msg.fileUrl!.toLowerCase().contains('profile/picture') || 
-         msg.fileUrl!.toLowerCase().contains('default-user'));
+      final bool isLocalMobileFile = !kIsWeb &&
+          msg.fileUrl != null &&
+          msg.fileUrl!.trim().isNotEmpty &&
+          !msg.fileUrl!.startsWith('http');
+
+      final bool isInvalidUrl = msg.fileUrl == null ||
+          msg.fileUrl!.trim().isEmpty ||
+          !msg.fileUrl!.startsWith('http') ||
+          msg.fileUrl!.toLowerCase().contains('profile/picture') ||
+          msg.fileUrl!.toLowerCase().contains('default-user');
 
       return GestureDetector(
         onTap: () {
-           if (isSelectionMode) {
-             onToggleSelection(msg.id);
-             return;
-           }
-           if (msg.fileUrl != null && !isInvalidUrl) {
-             Navigator.push(context, MaterialPageRoute(builder: (_) => FullScreenImage(imageUrl: msg.fileUrl!, heroTag: msg.id)));
-           }
+          if (isSelectionMode) {
+            onToggleSelection(msg.id);
+            return;
+          }
+          if (msg.fileUrl != null && !isInvalidUrl) {
+            Navigator.of(context, rootNavigator: true).push(
+              MaterialPageRoute(
+                builder: (_) =>
+                    FullScreenImage(imageUrl: msg.fileUrl!, heroTag: msg.id),
+              ),
+            );
+          }
         },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: msg.localBytes != null 
-                  ? Image.memory(msg.localBytes!, fit: BoxFit.cover)
-                  : (isInvalidUrl || msg.fileUrl == null)
-                      ? Container(
-                          width: 200,
-                          height: 150,
-                          color: isDark ? Colors.grey[800] : Colors.grey[300],
-                          child: const Icon(Icons.broken_image, color: Colors.grey, size: 40),
-                        )
-                      : CachedNetworkImage(
-                          imageUrl: msg.fileUrl!, 
-                          placeholder: (c, u) => const SizedBox(height: 150, width: 200, child: Center(child: CircularProgressIndicator())), 
-                          errorWidget: (c, u, e) => Container(
-                            width: 200,
-                            height: 150,
-                            color: isDark ? Colors.grey[800] : Colors.grey[300],
-                            child: const Icon(Icons.broken_image, color: Colors.grey, size: 40)
+              borderRadius: BorderRadius.circular(13),
+              child: Container(
+                constraints: const BoxConstraints(
+                  minWidth: 160,
+                  maxWidth: 300,
+                  maxHeight: 320,
+                ),
+                color: isDark
+                    ? const Color(0xFF141917)
+                    : const Color(0xFFF1F5F9),
+                child: msg.localBytes != null
+                    ? Image.memory(msg.localBytes!, fit: BoxFit.contain)
+                    : isLocalMobileFile
+                        ? Image.file(
+                            File(msg.fileUrl!),
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, __, ___) => const SizedBox(
+                              width: 200,
+                              height: 150,
+                              child: Icon(Icons.broken_image,
+                                  color: Colors.grey, size: 36),
+                            ),
                           )
-                        ),
+                        : (isInvalidUrl || msg.fileUrl == null)
+                            ? const SizedBox(
+                                width: 200,
+                                height: 150,
+                                child: Icon(Icons.broken_image,
+                                    color: Colors.grey, size: 36),
+                              )
+                            : kIsWeb
+                                ? Image.network(
+                                    msg.fileUrl!,
+                                    fit: BoxFit.contain,
+                                    errorBuilder: (_, __, ___) =>
+                                        const SizedBox(
+                                      width: 200,
+                                      height: 150,
+                                      child: Icon(Icons.broken_image,
+                                          color: Colors.grey, size: 36),
+                                    ),
+                                  )
+                                : CachedNetworkImage(
+                                    imageUrl: msg.fileUrl!,
+                                    memCacheWidth: 800,
+                                    fit: BoxFit.contain,
+                                    placeholder: (c, u) => const SizedBox(
+                                      height: 180,
+                                      width: 220,
+                                      child: Center(
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      ),
+                                    ),
+                                    errorWidget: (c, u, e) => const SizedBox(
+                                      width: 200,
+                                      height: 150,
+                                      child: Icon(Icons.broken_image,
+                                          color: Colors.grey, size: 36),
+                                    ),
+                                  ),
+              ),
             ),
             if (uploadProgress != null && uploadProgress! < 1.0)
-               Padding(
-                 padding: const EdgeInsets.only(top: 8.0),
-                 child: ClipRRect(
-                   borderRadius: BorderRadius.circular(4),
-                   child: LinearProgressIndicator(
-                     value: uploadProgress, 
-                     backgroundColor: Colors.white.withOpacity(0.3), 
-                     color: Colors.white
-                   ),
-                 ),
-               ),
+              Padding(
+                padding: const EdgeInsets.only(top: 8.0),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: uploadProgress,
+                    backgroundColor: Colors.white.withValues(alpha: 0.3),
+                    color: Colors.white,
+                  ),
+                ),
+              ),
           ],
         ),
       );
     } 
     else if (msg.type == 'audio') {
       final isPlaying = playingMessageId == msg.id;
-      final duration = isPlaying ? totalDuration : Duration.zero;
-      final position = isPlaying ? currentPosition : Duration.zero;
-      
+      final isActiveAudio = isPlaying || pausedMessageId == msg.id;
+      final duration = isActiveAudio ? totalDuration : Duration.zero;
+      final position = isActiveAudio ? currentPosition : Duration.zero;
+      final Color audioAccent =
+          isMe ? Colors.white : (isDark ? Colors.green[300]! : primaryColor);
+
+      String formatAudioDuration(Duration d) {
+        final mins = d.inMinutes;
+        final secs = (d.inSeconds % 60).toString().padLeft(2, '0');
+        return '$mins:$secs';
+      }
+
       return Container(
-        width: 200,
-        padding: const EdgeInsets.all(8),
+        width: 220,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         decoration: BoxDecoration(
-          color: Colors.black.withOpacity(0.1),
+          color: Colors.black.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
@@ -389,33 +692,74 @@ class MessageBubble extends ConsumerWidget {
                   onPlayAudio(msg.fileUrl ?? "");
                 }
               },
-              child: Icon(isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled, size: 32, color: isMe ? Colors.white : primaryColor),
+              child: Icon(
+                isPlaying
+                    ? Icons.pause_circle_filled
+                    : Icons.play_circle_filled,
+                size: 32,
+                color: audioAccent,
+              ),
             ),
             Expanded(
-              child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                  trackHeight: 4,
-                  activeTrackColor: isMe ? Colors.white : primaryColor,
-                  inactiveTrackColor: Colors.grey,
-                  thumbColor: isMe ? Colors.white : primaryColor,
-                ),
-                child: Slider(
-                  value: position.inSeconds.toDouble(),
-                  max: (duration.inSeconds > 0) ? duration.inSeconds.toDouble() : 60.0,
-                  onChanged: (val) {
-                    if (isPlaying) onSeekAudio(Duration(seconds: val.toInt()));
-                  },
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      thumbShape:
+                          const RoundSliderThumbShape(enabledThumbRadius: 6),
+                      trackHeight: 4,
+                      activeTrackColor: audioAccent,
+                      inactiveTrackColor: Colors.grey,
+                      thumbColor: audioAccent,
+                    ),
+                    child: Builder(
+                      builder: (_) {
+                        final double maxMs = (duration.inMilliseconds > 0)
+                            ? duration.inMilliseconds.toDouble()
+                            : 1000.0;
+                        final double clampedMs = isActiveAudio
+                            ? position.inMilliseconds
+                                .toDouble()
+                                .clamp(0.0, maxMs)
+                            : 0.0;
+                        return Slider(
+                          value: clampedMs,
+                          max: maxMs,
+                          onChanged: isActiveAudio
+                              ? (val) => onSeekAudio(
+                                  Duration(milliseconds: val.toInt()))
+                              : null,
+                        );
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: Text(
+                      isActiveAudio && duration.inMilliseconds > 0
+                          ? "${formatAudioDuration(position)} / ${formatAudioDuration(duration)}"
+                          : (uploadProgress != null && uploadProgress! < 1.0)
+                              ? "Uploading ${(uploadProgress! * 100).toStringAsFixed(0)}%..."
+                              : "Voice note",
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: isMe ? Colors.white70 : Colors.grey[500],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
         ),
       );
-    } 
+    }
     else if (msg.type == 'file') {
       final isDownloading = downloadingFileId == msg.id;
-      final chatNotifier = ref.read(chatProvider.notifier); 
+      final Color fileAccent =
+          isMe ? Colors.white : (isDark ? Colors.green[300]! : primaryColor);
 
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -425,45 +769,58 @@ class MessageBubble extends ConsumerWidget {
         child: Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.grey.withOpacity(0.3))
+            border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
           ),
           child: Column(
             children: [
               Row(
                 children: [
-                  Icon(Icons.insert_drive_file, color: isMe ? Colors.white70 : Colors.grey[700], size: 30),
+                  Icon(Icons.insert_drive_file,
+                      color: isMe
+                          ? Colors.white70
+                          : (isDark ? Colors.grey[400] : Colors.grey[700]),
+                      size: 30),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(msg.fileName ?? "Attachment", maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold)),
-                        Text("Document", style: TextStyle(fontSize: 10, color: isMe ? Colors.white70 : Colors.grey)),
+                        Text(
+                          msg.fileName ?? "Attachment",
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: isMe
+                                ? Colors.white
+                                : (isDark ? Colors.white : Colors.black87),
+                          ),
+                        ),
+                        Text(
+                          "Document",
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: isMe ? Colors.white70 : Colors.grey,
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                  if (msg.fileUrl != null && (uploadProgress == null || uploadProgress == 1.0))
-                    FutureBuilder<bool>(
-                      future: chatNotifier.isFileDownloaded(msg.fileName),
-                      builder: (context, snapshot) {
-                        final bool isDownloaded = snapshot.data ?? false;
-                        return GestureDetector(
-                          onTap: () {
-                            if (isSelectionMode) {
-                              onToggleSelection(msg.id);
-                              return;
-                            }
-                            onDownloadFile(msg.fileUrl!, msg.fileName ?? "file");
-                          },
-                          child: isDownloading 
-                            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                            : Icon(
-                                isDownloaded ? Icons.folder_open_rounded : Icons.download_rounded, 
-                                color: isMe ? Colors.white : primaryColor
-                              ),
-                        );
+                  if (msg.fileUrl != null &&
+                      (uploadProgress == null || uploadProgress == 1.0))
+                    _FileDownloadIcon(
+                      messageId: msg.id,
+                      fileName: msg.fileName,
+                      isDownloading: isDownloading,
+                      iconColor: fileAccent,
+                      onTap: () {
+                        if (isSelectionMode) {
+                          onToggleSelection(msg.id);
+                          return;
+                        }
+                        onDownloadFile(msg.fileUrl!, msg.fileName ?? "file");
                       },
                     ),
                 ],
@@ -477,9 +834,10 @@ class MessageBubble extends ConsumerWidget {
                          child: ClipRRect(
                            borderRadius: BorderRadius.circular(4),
                            child: LinearProgressIndicator(
-                             value: uploadProgress, 
-                             backgroundColor: Colors.white.withOpacity(0.3), 
-                             color: Colors.white
+                             value: uploadProgress,
+                             backgroundColor:
+                                 Colors.white.withValues(alpha: 0.3),
+                             color: Colors.white,
                            ),
                          ),
                        ),
@@ -494,6 +852,80 @@ class MessageBubble extends ConsumerWidget {
       );
     }
 
-    return const SizedBox.shrink(); 
+    return const SizedBox.shrink();
+  }
+}
+
+/// Checks local download existence once on mount and again only after a download completes,
+/// avoiding filesystem I/O inside MessageBubble.build() on every scroll/rebuild frame.
+class _FileDownloadIcon extends ConsumerStatefulWidget {
+  final String messageId;
+  final String? fileName;
+  final bool isDownloading;
+  final Color iconColor;
+  final VoidCallback onTap;
+
+  const _FileDownloadIcon({
+    required this.messageId,
+    required this.fileName,
+    required this.isDownloading,
+    required this.iconColor,
+    required this.onTap,
+  });
+
+  @override
+  ConsumerState<_FileDownloadIcon> createState() => _FileDownloadIconState();
+}
+
+class _FileDownloadIconState extends ConsumerState<_FileDownloadIcon> {
+  bool _isDownloaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkStatus();
+  }
+
+  @override
+  void didUpdateWidget(covariant _FileDownloadIcon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final bool downloadJustFinished =
+        oldWidget.isDownloading && !widget.isDownloading;
+    final bool fileChanged = oldWidget.messageId != widget.messageId ||
+        oldWidget.fileName != widget.fileName;
+    if (downloadJustFinished || fileChanged) {
+      _checkStatus();
+    }
+  }
+
+  Future<void> _checkStatus() async {
+    final downloaded = await ref
+        .read(chatProvider.notifier)
+        .isFileDownloaded(widget.fileName, messageId: widget.messageId);
+    if (mounted && _isDownloaded != downloaded) {
+      setState(() => _isDownloaded = downloaded);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: widget.onTap,
+      child: widget.isDownloading
+          ? SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: widget.iconColor,
+              ),
+            )
+          : Icon(
+              _isDownloaded
+                  ? Icons.folder_open_rounded
+                  : Icons.download_rounded,
+              color: widget.iconColor,
+            ),
+    );
   }
 }

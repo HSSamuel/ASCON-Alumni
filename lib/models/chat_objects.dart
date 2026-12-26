@@ -5,40 +5,40 @@ enum MessageStatus { sending, sent, delivered, read, error }
 class ChatMessage {
   final String id;
   final String senderId;
-  final String? senderName; 
-  final String? senderProfilePic; 
-  String text; 
+  final String? senderName;
+  final String? senderProfilePic;
+  final String text;
   final DateTime createdAt;
-  
-  final String type; 
+
+  final String type;
   final String? fileUrl;
   final String? fileName;
-  
-  final Uint8List? localBytes; 
-  
+
+  final Uint8List? localBytes;
+
   final String? replyToId;
   final String? replyToText;
   final String? replyToSenderName;
   final String? replyToType;
-  
-  bool isDeleted;
-  bool isEdited;
-  bool isRead; 
-  MessageStatus status; 
 
-  List<dynamic> reactions;
+  final bool isDeleted;
+  final bool isEdited;
+  final bool isRead;
+  final MessageStatus status;
 
-  ChatMessage({
+  final List<dynamic> reactions;
+
+  const ChatMessage({
     required this.id,
     required this.senderId,
-    this.senderName, 
-    this.senderProfilePic, 
+    this.senderName,
+    this.senderProfilePic,
     required this.text,
     required this.createdAt,
     this.type = 'text',
     this.fileUrl,
     this.fileName,
-    this.localBytes, 
+    this.localBytes,
     this.replyToId,
     this.replyToText,
     this.replyToSenderName,
@@ -47,10 +47,9 @@ class ChatMessage {
     this.isEdited = false,
     this.isRead = false,
     this.status = MessageStatus.sent,
-    this.reactions = const [], 
+    this.reactions = const [],
   });
 
-  // ✅ ADDED: Immutable copy generator to solve Riverpod state breaches
   ChatMessage copyWith({
     String? id,
     String? senderId,
@@ -103,70 +102,102 @@ class ChatMessage {
 
     if (json['replyTo'] != null) {
       if (json['replyTo'] is Map) {
-        rId = json['replyTo']['_id'];
-        rText = json['replyTo']['text'];
-        rType = json['replyTo']['type'];
+        rId = json['replyTo']['_id']?.toString();
+        rText = json['replyTo']['text']?.toString();
+        rType = json['replyTo']['type']?.toString();
         if (json['replyTo']['sender'] is Map) {
-           rSender = json['replyTo']['sender']['fullName'];
+          rSender = json['replyTo']['sender']['fullName']?.toString();
         }
       } else {
         rId = json['replyTo'].toString();
       }
     }
 
+    final dynamic rawSender = json['sender'];
+    final String parsedSenderId = (rawSender is Map
+            ? rawSender['_id']
+            : rawSender)
+        ?.toString() ??
+        '';
+    final String? parsedSenderName = (rawSender is Map
+            ? rawSender['fullName']
+            : json['senderName'])
+        ?.toString();
+    final String? parsedSenderPic = (rawSender is Map
+            ? rawSender['profilePicture']
+            : json['senderProfilePic'])
+        ?.toString();
+
     return ChatMessage(
-      id: json['_id'] ?? DateTime.now().millisecondsSinceEpoch.toString(),
-      senderId: (json['sender'] is Map) ? json['sender']['_id'] : json['sender'] ?? '',
-      senderName: (json['sender'] is Map) ? json['sender']['fullName'] : null,
-      senderProfilePic: (json['sender'] is Map) ? json['sender']['profilePicture'] : null, 
-      text: json['text'] ?? '',
-      createdAt: DateTime.tryParse(json['createdAt'].toString()) ?? DateTime.now(),
-      type: json['type'] ?? 'text',
-      fileUrl: json['fileUrl'],
-      fileName: json['fileName'],
+      id: (json['_id'] ?? DateTime.now().millisecondsSinceEpoch).toString(),
+      senderId: parsedSenderId,
+      senderName: parsedSenderName,
+      senderProfilePic: parsedSenderPic,
+      text: json['text']?.toString() ?? '',
+      createdAt:
+          DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
+              DateTime.now(),
+      type: json['type']?.toString() ?? 'text',
+      fileUrl: json['fileUrl']?.toString(),
+      fileName: json['fileName']?.toString(),
       replyToId: rId,
       replyToText: rText,
       replyToSenderName: rSender,
       replyToType: rType,
-      isDeleted: json['isDeleted'] ?? false,
-      isEdited: json['isEdited'] ?? false,
-      isRead: json['isRead'] ?? false,
-      status: _parseStatus(json['status'], json['isRead']), 
-      reactions: json['reactions'] != null ? List<dynamic>.from(json['reactions']) : [],
+      isDeleted: json['isDeleted'] == true,
+      isEdited: json['isEdited'] == true,
+      isRead: json['isRead'] == true,
+      status: _parseStatus(json['status']?.toString(), json['isRead'] == true),
+      reactions: json['reactions'] is List
+          ? List<dynamic>.from(json['reactions'])
+          : const [],
     );
   }
 
   static MessageStatus _parseStatus(String? status, bool? isRead) {
     if (isRead == true || status == 'read') return MessageStatus.read;
     switch (status) {
-      case 'delivered': return MessageStatus.delivered;
-      case 'sent': return MessageStatus.sent;
-      case 'read': return MessageStatus.read;
-      default: return MessageStatus.sent;
+      case 'delivered':
+        return MessageStatus.delivered;
+      case 'sent':
+        return MessageStatus.sent;
+      case 'read':
+        return MessageStatus.read;
+      case 'sending':
+        return MessageStatus.sending;
+      case 'error':
+        return MessageStatus.error;
+      default:
+        return MessageStatus.sent;
     }
   }
 
   Map<String, dynamic> toJson() {
     return {
       '_id': id,
-      'sender': senderId, 
-      'senderName': senderName, 
+      'sender': {
+        '_id': senderId,
+        'fullName': senderName,
+        'profilePicture': senderProfilePic,
+      },
       'text': text,
       'createdAt': createdAt.toIso8601String(),
       'type': type,
       'fileUrl': fileUrl,
       'fileName': fileName,
-      'replyTo': replyToId != null ? {
-        '_id': replyToId,
-        'text': replyToText,
-        'type': replyToType,
-        'sender': {'fullName': replyToSenderName}
-      } : null,
+      'replyTo': replyToId != null
+          ? {
+              '_id': replyToId,
+              'text': replyToText,
+              'type': replyToType,
+              'sender': {'fullName': replyToSenderName},
+            }
+          : null,
       'isDeleted': isDeleted,
       'isEdited': isEdited,
       'isRead': isRead,
       'status': status.name,
-      'reactions': reactions, 
+      'reactions': reactions,
     };
   }
 }
@@ -184,6 +215,8 @@ class ChatConversation {
 
   bool isOnline;
   String? lastSeen;
+  final int unreadCount;
+  final String lastMessageStatus;
 
   ChatConversation({
     required this.id,
@@ -196,48 +229,67 @@ class ChatConversation {
     this.groupId,
     this.isOnline = false,
     this.lastSeen,
+    this.unreadCount = 0,
+    this.lastMessageStatus = 'sent',
   });
 
   factory ChatConversation.fromJson(Map<String, dynamic> json, String myUserId) {
-    final bool isGroupChat = json['isGroup'] ?? false;
-    
+    final bool isGroupChat = json['isGroup'] == true;
+
     String displayName;
     String? displayImage;
     String? targetId;
     String? grpId;
+    bool peerOnline = false;
+    String? peerLastSeen;
 
     if (isGroupChat) {
-      displayName = json['groupName'] ?? 'Unknown Group';
-      displayImage = json['groupIcon']; 
-      grpId = (json['groupId'] is Map) ? json['groupId']['_id'] : json['groupId'];
-      targetId = grpId; 
+      displayName = json['groupName']?.toString() ?? 'Unknown Group';
+      displayImage = json['groupIcon']?.toString();
+      grpId = (json['groupId'] is Map
+              ? json['groupId']['_id']
+              : json['groupId'])
+          ?.toString();
+      targetId = grpId;
     } else {
       final participants = (json['participants'] as List?) ?? [];
-      var otherUser = participants.firstWhere(
-        (user) => user != null && user['_id'].toString() != myUserId, 
-        orElse: () => null,
-      );
-
-      if (otherUser == null && participants.isNotEmpty) {
-        otherUser = participants[0];
+      Map? otherUser;
+      for (final user in participants) {
+        if (user is Map && user['_id']?.toString() != myUserId) {
+          otherUser = user;
+          break;
+        }
       }
 
-      displayName = otherUser?['fullName'] ?? 'Alumni Member';
-      displayImage = otherUser?['profilePicture'];
-      targetId = otherUser?['_id'];
+      if (otherUser != null) {
+        displayName = otherUser['fullName']?.toString() ?? 'Alumni Member';
+        displayImage = otherUser['profilePicture']?.toString();
+        targetId = otherUser['_id']?.toString();
+        peerOnline = otherUser['isOnline'] == true;
+        peerLastSeen = otherUser['lastSeen']?.toString();
+      } else {
+        displayName = 'Deleted User';
+      }
     }
 
     return ChatConversation(
-      id: json['_id'] ?? '',
+      id: json['_id']?.toString() ?? '',
       otherUserName: displayName,
       otherUserImage: displayImage,
       otherUserId: targetId,
-      lastMessage: json['lastMessage'] ?? (isGroupChat ? 'Group created' : 'Start a conversation'),
-      lastMessageTime: DateTime.tryParse(json['lastMessageAt']?.toString() ?? '') ?? DateTime.now(),
+      lastMessage: json['lastMessage']?.toString() ??
+          (isGroupChat ? 'Group created' : 'Start a conversation'),
+      lastMessageTime:
+          DateTime.tryParse(json['lastMessageAt']?.toString() ?? '') ??
+              DateTime.now(),
       isGroup: isGroupChat,
       groupId: grpId,
-      isOnline: false, 
-      lastSeen: null,
+      isOnline: peerOnline,
+      lastSeen: peerLastSeen,
+      unreadCount: (json['unreadCount'] is num)
+          ? (json['unreadCount'] as num).toInt()
+          : 0,
+      lastMessageStatus: json['lastMessageStatus']?.toString() ?? 'sent',
     );
   }
 }

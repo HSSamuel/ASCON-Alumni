@@ -10,51 +10,56 @@ class ForgotPasswordScreen extends StatefulWidget {
 
 class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   final _emailController = TextEditingController();
-  final AuthService _authService = AuthService(); 
+  final AuthService _authService = AuthService();
   bool _isLoading = false;
 
+  @override
+  void dispose() {
+    _emailController.dispose();
+    super.dispose();
+  }
+
   Future<void> _handleReset() async {
-    // 1. Validation
-    if (_emailController.text.isEmpty) {
+    final email = _emailController.text.trim();
+    if (email.isEmpty ||
+        !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Please enter your email"), backgroundColor: Colors.red),
+        const SnackBar(
+          content: Text("Please enter a valid email address"),
+          backgroundColor: Colors.red,
+        ),
       );
       return;
     }
 
-    // 2. Close Keyboard (UX Improvement)
     FocusScope.of(context).unfocus();
-
     setState(() => _isLoading = true);
-    print("🔵 START: Attempting to reset password for ${_emailController.text}");
 
     try {
-      // 3. Call Backend
-      final result = await _authService.forgotPassword(_emailController.text.trim());
-      print("🟢 END: Result received: $result");
-
+      final result = await _authService.forgotPassword(email);
       if (!mounted) return;
 
-      if (result['success']) {
+      if (result['success'] == true) {
         _showSuccessDialog();
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(result['message'] ?? "Failed to send email"), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text(
+                result['message']?.toString() ?? "Failed to send reset link"),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     } catch (e) {
-      print("🔴 ERROR: $e");
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("An error occurred: $e"), backgroundColor: Colors.red),
+          SnackBar(
+              content: Text("An error occurred: $e"),
+              backgroundColor: Colors.red),
         );
       }
     } finally {
-      // 4. GUARANTEED: Stop Spinner
-      if (mounted) {
-        setState(() => _isLoading = false);
-        print("⚪ SPINNER: Stopped");
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -86,7 +91,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   @override
   Widget build(BuildContext context) {
     // Dynamic Theme Colors
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final primaryColor = Theme.of(context).primaryColor;
+    final accentColor = isDark ? Colors.green[300]! : primaryColor;
     final textColor = Theme.of(context).textTheme.bodyLarge?.color;
     final subTextColor = Theme.of(context).textTheme.bodyMedium?.color;
     final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
@@ -97,23 +104,26 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         backgroundColor: scaffoldBg,
         elevation: 0,
         leading: IconButton(
-          icon: Icon(Icons.arrow_back, color: primaryColor),
+          icon: Icon(Icons.arrow_back, color: accentColor),
           onPressed: () => Navigator.pop(context),
         ),
       ),
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const SizedBox(height: 20),
-              Icon(Icons.lock_reset, size: 80, color: primaryColor),
+              Icon(Icons.lock_reset, size: 80, color: accentColor),
               const SizedBox(height: 20),
               Text(
                 "Forgot Password?",
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: primaryColor),
+                style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: accentColor),
               ),
               const SizedBox(height: 8),
               Text(
@@ -122,15 +132,19 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 style: TextStyle(fontSize: 14, color: subTextColor),
               ),
               const SizedBox(height: 40),
-              
               TextFormField(
                 controller: _emailController,
+                enabled: !_isLoading,
                 keyboardType: TextInputType.emailAddress,
+                textInputAction: TextInputAction.done,
+                onFieldSubmitted: (_) {
+                  if (!_isLoading) _handleReset();
+                },
                 style: TextStyle(color: textColor),
                 decoration: InputDecoration(
                   labelText: "Email Address",
                   labelStyle: TextStyle(fontSize: 13, color: subTextColor),
-                  prefixIcon: Icon(Icons.email_outlined, color: primaryColor),
+                  prefixIcon: Icon(Icons.email_outlined, color: accentColor),
                 ),
               ),
               

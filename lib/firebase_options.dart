@@ -47,40 +47,40 @@ class DefaultFirebaseOptions {
     projectId: 'ascon-alumni-91df2',
     authDomain: 'ascon-alumni-91df2.firebaseapp.com',
     storageBucket: 'ascon-alumni-91df2.firebasestorage.app',
+    measurementId: 'G-RW4SF1E7HS',
   );
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyDRAHs28jft1xID0OYcTM6_pNfx60BTyZM',
-    appId: '1:826004672204:android:36886b30e40dbfd968fc69',
+    appId: '1:826004672204:android:6d087247d416775f68fc69',
     messagingSenderId: '826004672204',
     projectId: 'ascon-alumni-91df2',
     storageBucket: 'ascon-alumni-91df2.firebasestorage.app',
   );
-
   static const FirebaseOptions ios = FirebaseOptions(
     apiKey: 'AIzaSyBKK1Pdc1P-GNX4SzhPA9pPNrF1wka7BmM',
-    appId: '1:826004672204:ios:0a468a0bdec47e1968fc69',
+    appId: '1:826004672204:ios:d2bd8c6d1085e7d868fc69',
     messagingSenderId: '826004672204',
     projectId: 'ascon-alumni-91df2',
     storageBucket: 'ascon-alumni-91df2.firebasestorage.app',
-    iosBundleId: 'com.example.asconMobile',
+    iosBundleId: 'com.ascon.app',
   );
-
   static const FirebaseOptions macos = FirebaseOptions(
     apiKey: 'AIzaSyBKK1Pdc1P-GNX4SzhPA9pPNrF1wka7BmM',
-    appId: '1:826004672204:ios:0a468a0bdec47e1968fc69',
+    appId: '1:826004672204:ios:d2bd8c6d1085e7d868fc69',
     messagingSenderId: '826004672204',
     projectId: 'ascon-alumni-91df2',
     storageBucket: 'ascon-alumni-91df2.firebasestorage.app',
-    iosBundleId: 'com.example.asconMobile',
+    iosBundleId: 'com.ascon.app',
   );
 
   static const FirebaseOptions windows = FirebaseOptions(
     apiKey: 'AIzaSyCY4zVcmp24FgS1crn-K3TrcK6tdzzJsVQ',
-    appId: '1:826004672204:web:556bcc22d852561368fc69',
+    appId: '1:826004672204:web:7953e256eca99c7868fc69',
     messagingSenderId: '826004672204',
     projectId: 'ascon-alumni-91df2',
     authDomain: 'ascon-alumni-91df2.firebaseapp.com',
     storageBucket: 'ascon-alumni-91df2.firebasestorage.app',
+    measurementId: 'G-E79KV1J2SB',
   );
 }

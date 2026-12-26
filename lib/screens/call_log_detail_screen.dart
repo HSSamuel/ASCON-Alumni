@@ -1,21 +1,23 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:ascon_mobile/config/theme.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
-// ✅ IMPORT RIVERPOD AND PROFILE VIEW MODEL
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../utils/call_utils.dart';
 import '../viewmodels/profile_view_model.dart';
-
-import 'chat_screen.dart';
-import 'call_screen.dart'; 
 import '../widgets/full_screen_image.dart';
+import '../widgets/robust_avatar.dart';
+import 'alumni_detail_screen.dart';
+import 'chat_screen.dart';
+
+typedef CallLogEntry = Map<String, dynamic>;
 
 class CallLogDetailScreen extends ConsumerWidget {
   final String name;
   final String? avatar;
   final String? callerId;
-  final List<Map<String, dynamic>> logs;
+  final List<CallLogEntry> logs;
 
   const CallLogDetailScreen({
     super.key,
@@ -25,256 +27,595 @@ class CallLogDetailScreen extends ConsumerWidget {
     required this.logs,
   });
 
-  // ✅ HELPER METHOD TO START EITHER VOICE OR VIDEO CALL
-  void _startCall(BuildContext context, WidgetRef ref, bool isVideo) {
-    if (callerId != null) {
-      final userProfile = ref.read(profileProvider).userProfile;
-      final currentUserName = userProfile?['fullName'] ?? "Alumni User";
-      final currentUserAvatar = userProfile?['profilePicture'];
+  bool get _hasCallerId => callerId != null && callerId!.trim().isNotEmpty;
 
-      // ✅ FIX: Added rootNavigator: true to hide the bottom menu
-      Navigator.of(context, rootNavigator: true).push(
-        MaterialPageRoute(
-          builder: (_) => CallScreen(
-            remoteId: callerId!,
-            remoteName: name,
-            remoteAvatar: avatar, 
-            channelName: "call_${DateTime.now().millisecondsSinceEpoch}",
-            isIncoming: false,
-            isVideoCall: isVideo, 
-            currentUserName: currentUserName,      
-            currentUserAvatar: currentUserAvatar,  
-          ),
+  void _startCall(BuildContext context, WidgetRef ref, bool isVideo) {
+    if (!_hasCallerId) return;
+    final userProfile = ref.read(profileProvider).userProfile;
+    final currentUserName = userProfile?['fullName'] ?? "Alumni User";
+    final currentUserAvatar = userProfile?['profilePicture'];
+
+    context.push('/call', extra: {
+      'isGroupCall': false,
+      'isVideoCall': isVideo,
+      'remoteId': callerId!.trim(),
+      'remoteName': name,
+      'remoteAvatar': avatar,
+      'channelName': generateCallChannelName(),
+      'isIncoming': false,
+      'currentUserName': currentUserName,
+      'currentUserAvatar': currentUserAvatar,
+    });
+  }
+
+  void _openChat(BuildContext context) {
+    if (!_hasCallerId) return;
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        builder: (_) => ChatScreen(
+          receiverId: callerId!.trim(),
+          receiverName: name,
+          receiverProfilePic: avatar,
+          isOnline: false,
+          isGroup: false,
         ),
-      );
-    }
+      ),
+    );
+  }
+
+  void _openProfile(BuildContext context) {
+    if (!_hasCallerId) return;
+    final id = callerId!.trim();
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        builder: (_) => AlumniDetailScreen(
+          alumniData: {
+            'userId': id,
+            '_id': id,
+            'fullName': name,
+            if (avatar != null && avatar!.trim().isNotEmpty)
+              'profilePicture': avatar!.trim(),
+          },
+        ),
+      ),
+    );
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) { 
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
+    final cardColor = Theme.of(context).cardColor;
+    final primaryColor = Theme.of(context).primaryColor;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subTextColor = isDark ? Colors.grey[400]! : const Color(0xFF64748B);
+    final subtleFill =
+        isDark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFF1F5F9);
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : const Color(0xFFE2E8F0);
+
+    final int missedCount = logs.where((l) {
+      final t = l['type']?.toString() ?? '';
+      final s = l['status']?.toString() ?? '';
+      return t == 'missed' || s == 'declined' || s == 'rejected';
+    }).length;
+
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: scaffoldBg,
       appBar: AppBar(
-        title: Text("Call History", style: GoogleFonts.lato(fontWeight: FontWeight.bold)),
+        backgroundColor: cardColor,
+        foregroundColor: textColor,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
-        backgroundColor: Theme.of(context).cardColor,
-        iconTheme: IconThemeData(color: Theme.of(context).textTheme.bodyLarge?.color),
-      ),
-      body: Column(
-        children: [
-          // HEADER: User Info
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 24),
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardColor,
-              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10)],
-            ),
-            child: Column(
-              children: [
-                _buildAvatar(context, avatar, name, 50),
-                
-                const SizedBox(height: 16),
-                Text(
-                  name,
-                  style: GoogleFonts.lato(fontSize: 24, fontWeight: FontWeight.w900),
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back_rounded, color: textColor),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        title: Text(
+          "Call Info",
+          style: AppFonts.display(
+            fontSize: 17,
+            fontWeight: FontWeight.w800,
+            color: textColor,
+          ),
+        ),
+        actions: [
+          if (_hasCallerId)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Center(
+                child: Material(
+                  color: subtleFill,
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    onTap: () => _openProfile(context),
+                    borderRadius: BorderRadius.circular(20),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.person_outline_rounded,
+                            size: 15,
+                            color: textColor,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            "Profile",
+                            style: AppFonts.text(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: textColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-                
-                if (callerId != null) ...[
-                  const SizedBox(height: 24),
-                  
-                  // ACTION BUTTONS (Voice, Video, Message)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0), 
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+              ),
+            ),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(height: 1, color: borderColor),
+        ),
+      ),
+      body: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final bool isWide = constraints.maxWidth >= 840;
+
+            final Widget contactCard = Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(18, 24, 18, 18),
+              decoration: BoxDecoration(
+                color: cardColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: borderColor),
+                boxShadow: [
+                  if (!isDark)
+                    BoxShadow(
+                      color: const Color(0xFF0F172A).withValues(alpha: 0.04),
+                      blurRadius: 14,
+                      offset: const Offset(0, 5),
+                    ),
+                ],
+              ),
+              child: Column(
+                children: [
+                  _buildAvatar(
+                    context,
+                    avatar: avatar,
+                    name: name,
+                    radius: 44,
+                    isDark: isDark,
+                    cardColor: cardColor,
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    name,
+                    textAlign: TextAlign.center,
+                    style: AppFonts.display(
+                      fontSize: 21,
+                      fontWeight: FontWeight.w800,
+                      color: textColor,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 3.5),
+                        decoration: BoxDecoration(
+                          color: subtleFill,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          "${logs.length} ${logs.length == 1 ? 'call' : 'calls'}",
+                          style: AppFonts.text(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: subTextColor,
+                          ),
+                        ),
+                      ),
+                      if (missedCount > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 3.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF43F5E)
+                                .withValues(alpha: isDark ? 0.16 : 0.10),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            "$missedCount missed",
+                            style: AppFonts.text(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFFF43F5E),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (_hasCallerId) ...[
+                    const SizedBox(height: 20),
+                    Row(
                       children: [
-                        // Button 1: Voice Call
                         Expanded(
                           child: _buildActionButton(
-                            context, 
-                            icon: Icons.call, 
-                            label: "Voice", 
-                            color: const Color(0xFF1B5E3A),
+                            icon: Icons.call_rounded,
+                            label: "Voice",
+                            bgColor: primaryColor.withValues(
+                                alpha: isDark ? 0.22 : 0.10),
+                            fgColor: isDark
+                                ? const Color(0xFF6EE7B7)
+                                : primaryColor,
+                            borderColor: primaryColor.withValues(
+                                alpha: isDark ? 0.35 : 0.18),
                             onTap: () => _startCall(context, ref, false),
                           ),
                         ),
-                        
-                        const SizedBox(width: 12),
-                        
-                        // Button 2: Video Call
+                        const SizedBox(width: 10),
                         Expanded(
                           child: _buildActionButton(
-                            context, 
-                            icon: Icons.videocam, 
-                            label: "Video", 
-                            color: const Color(0xFF1B5E3A),
+                            icon: Icons.videocam_rounded,
+                            label: "Video",
+                            bgColor: const Color(0xFF10B981)
+                                .withValues(alpha: isDark ? 0.18 : 0.10),
+                            fgColor: isDark
+                                ? const Color(0xFF34D399)
+                                : const Color(0xFF047857),
+                            borderColor: const Color(0xFF10B981)
+                                .withValues(alpha: isDark ? 0.30 : 0.20),
                             onTap: () => _startCall(context, ref, true),
                           ),
                         ),
-
-                        const SizedBox(width: 12),
-                        
-                        // Button 3: Message
+                        const SizedBox(width: 10),
                         Expanded(
                           child: _buildActionButton(
-                            context, 
-                            icon: Icons.message_rounded, 
-                            label: "Message", 
-                            color: Colors.blue,
-                            onTap: () {
-                              // ✅ FIX: Added rootNavigator: true to hide the bottom menu
-                              Navigator.of(context, rootNavigator: true).push(
-                                MaterialPageRoute(
-                                  builder: (_) => ChatScreen(
-                                    receiverId: callerId!,
-                                    receiverName: name,
-                                    receiverProfilePic: avatar,
-                                    isOnline: false,
-                                    isGroup: false,
-                                  )
-                                )
-                              );
-                            },
+                            icon: Icons.chat_bubble_outline_rounded,
+                            label: "Message",
+                            bgColor: subtleFill,
+                            fgColor: textColor,
+                            borderColor: borderColor,
+                            onTap: () => _openChat(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            );
+
+            final Widget historySection = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    children: [
+                      Text(
+                        "CALL HISTORY",
+                        style: AppFonts.text(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: subTextColor,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: subtleFill,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          "${logs.length}",
+                          style: AppFonts.text(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: textColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (logs.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 32, horizontal: 16),
+                    decoration: BoxDecoration(
+                      color: cardColor,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: borderColor),
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(Icons.history_rounded,
+                            size: 32, color: subTextColor),
+                        const SizedBox(height: 8),
+                        Text(
+                          "No call records yet",
+                          style: AppFonts.text(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: subTextColor,
                           ),
                         ),
                       ],
                     ),
                   )
-                ]
-              ],
-            ),
-          ),
-
-          // HISTORY LIST
-          Expanded(
-            child: ListView.separated(
-              padding: const EdgeInsets.all(16),
-              itemCount: logs.length,
-              separatorBuilder: (c, i) => Divider(height: 1, indent: 50, color: Colors.grey.withOpacity(0.1)),
-              itemBuilder: (context, index) {
-                final log = logs[index];
-                final String callType = log['callType'] ?? 'voice'; 
-
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Row(
-                    children: [
-                      Icon(_getIcon(log['type'], callType), color: _getIconColor(log['type']), size: 20),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _getTypeLabel(log['type'], callType),
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            const SizedBox(height: 2),
-                            Row(
-                              children: [
-                                Text(
-                                  _formatFullDate(log['createdAt']),
-                                  style: const TextStyle(color: Colors.grey, fontSize: 12),
-                                ),
-                                // ✅ Render duration if it's a connected call
-                                if (log['type'] != 'missed' && log['type'] != 'declined' && log['duration'] != null)
-                                  Text(
-                                    " • ${_formatDuration(log['duration'])}",
-                                    style: const TextStyle(color: Colors.grey, fontSize: 12),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
+                else
+                  Container(
+                    decoration: BoxDecoration(
+                      color: cardColor,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: borderColor),
+                      boxShadow: [
+                        if (!isDark)
+                          BoxShadow(
+                            color: const Color(0xFF0F172A)
+                                .withValues(alpha: 0.03),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                      ],
+                    ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      itemCount: logs.length,
+                      separatorBuilder: (_, __) => Divider(
+                        height: 1,
+                        indent: 66,
+                        endIndent: 16,
+                        color: borderColor,
                       ),
-                      Text(
-                        _formatTime(log['createdAt']),
-                        style: GoogleFonts.lato(fontWeight: FontWeight.bold, color: Colors.grey[600]),
-                      )
-                    ],
+                      itemBuilder: (context, index) {
+                        final log = logs[index];
+                        final String type =
+                            log['type']?.toString() ?? 'dialed';
+                        final String callType =
+                            log['callType']?.toString() ?? 'voice';
+                        final String status = log['status']?.toString() ?? '';
+                        final num durationNum = log['duration'] is num
+                            ? log['duration'] as num
+                            : 0;
+
+                        final bool isMissedOrDeclined = type == 'missed' ||
+                            status == 'declined' ||
+                            status == 'rejected';
+                        final Color statusColor = _getStatusColor(
+                          type,
+                          status,
+                          isDark: isDark,
+                        );
+
+                        final String dateStr =
+                            _formatFullDate(log['createdAt']?.toString());
+                        final String detailSuffix = isMissedOrDeclined
+                            ? (status == 'declined' || status == 'rejected'
+                                ? "Declined"
+                                : "Unanswered")
+                            : (durationNum > 0
+                                ? _formatDuration(durationNum)
+                                : "");
+
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 13),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: statusColor.withValues(
+                                      alpha: isDark ? 0.16 : 0.10),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  _getIcon(type, callType),
+                                  color: statusColor,
+                                  size: 18,
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _getTypeLabel(type, callType),
+                                      style: AppFonts.text(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        color: isMissedOrDeclined
+                                            ? const Color(0xFFF43F5E)
+                                            : textColor,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2.5),
+                                    Text(
+                                      detailSuffix.isNotEmpty
+                                          ? "$dateStr • $detailSuffix"
+                                          : dateStr,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppFonts.text(
+                                        fontSize: 12,
+                                        color: subTextColor,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                _formatTime(log['createdAt']?.toString()),
+                                style: AppFonts.text(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: subTextColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                   ),
-                );
-              },
-            ),
-          ),
-        ],
+              ],
+            );
+
+            if (isWide) {
+              return Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1180),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 40),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(flex: 5, child: contactCard),
+                        const SizedBox(width: 24),
+                        Expanded(flex: 7, child: historySection),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            return SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 32),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  contactCard,
+                  const SizedBox(height: 20),
+                  historySection,
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
 
-  Widget _buildActionButton(BuildContext context, {required IconData icon, required String label, required Color color, required VoidCallback onTap}) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12), 
-        decoration: BoxDecoration(
-          color: color.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        alignment: Alignment.center, 
-        child: Column(
-          children: [
-            Icon(icon, color: color, size: 24), 
-            const SizedBox(height: 4),
-            Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12)) 
-          ],
+  Widget _buildActionButton({
+    required IconData icon,
+    required String label,
+    required Color bgColor,
+    required Color fgColor,
+    required Color borderColor,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: bgColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: borderColor),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: fgColor, size: 21),
+              const SizedBox(height: 5),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppFonts.text(
+                  color: fgColor,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12.5,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildAvatar(BuildContext context, String? url, String? name, double radius) {
-    Widget avatarWidget;
-    
-    if (url != null && url.isNotEmpty) {
-      avatarWidget = CachedNetworkImage(
-        imageUrl: url,
-        imageBuilder: (context, imageProvider) => CircleAvatar(
-          radius: radius, 
-          backgroundImage: imageProvider
-        ),
-        placeholder: (context, url) => CircleAvatar(
-          radius: radius,
-          backgroundColor: Colors.grey[200],
-          child: Icon(Icons.person, size: radius, color: Colors.grey),
-        ),
-        errorWidget: (context, url, error) => CircleAvatar(
-          radius: radius,
-          backgroundColor: Colors.grey[200],
-          child: Text(
-            (name ?? "?").substring(0, 1).toUpperCase(),
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: radius * 0.8, color: Colors.grey[600]),
-          ),
-        ),
-      );
-    } else {
-      avatarWidget = CircleAvatar(
-        radius: radius,
-        backgroundColor: Colors.grey[200],
-        child: Text(
-          (name ?? "?").substring(0, 1).toUpperCase(),
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: radius * 0.8, color: Colors.grey[600]),
-        ),
-      );
-    }
+  Widget _buildAvatar(
+    BuildContext context, {
+    required String? avatar,
+    required String name,
+    required double radius,
+    required bool isDark,
+    required Color cardColor,
+  }) {
+    final String cleanUrl = avatar?.trim() ?? '';
+    final String heroTag = "avatar_detail_${callerId ?? name}";
 
     return GestureDetector(
       onTap: () {
-        if (url != null && url.isNotEmpty) {
-          // ✅ FIX: Also added rootNavigator: true for viewing the full screen profile image
-          Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
-            builder: (_) => FullScreenImage(
-              imageUrl: url, 
-              heroTag: "avatar_detail_${callerId ?? name}"
-            )
-          ));
+        if (cleanUrl.isNotEmpty) {
+          Navigator.of(context, rootNavigator: true).push(
+            MaterialPageRoute(
+              builder: (_) => FullScreenImage(
+                imageUrl: cleanUrl,
+                heroTag: heroTag,
+              ),
+            ),
+          );
         }
       },
       child: Hero(
-        tag: "avatar_detail_${callerId ?? name}",
-        child: avatarWidget,
+        tag: heroTag,
+        child: Container(
+          padding: const EdgeInsets.all(2.5),
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+              colors: [Color(0xFF14532D), Color(0xFF10B981)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+          child: Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: cardColor,
+              shape: BoxShape.circle,
+            ),
+            child: RobustAvatar(
+              imageUrl: cleanUrl,
+              name: name,
+              radius: radius,
+              isDark: isDark,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -282,56 +623,74 @@ class CallLogDetailScreen extends ConsumerWidget {
   IconData _getIcon(String type, String callType) {
     if (callType == 'video') {
       switch (type) {
-        case 'missed': return Icons.missed_video_call;
-        case 'dialed': return Icons.videocam_outlined;
-        case 'received': return Icons.videocam;
-        default: return Icons.videocam;
+        case 'missed':
+          return Icons.missed_video_call_rounded;
+        case 'dialed':
+          return Icons.videocam_outlined;
+        case 'received':
+          return Icons.videocam_rounded;
+        default:
+          return Icons.videocam_rounded;
       }
     } else {
       switch (type) {
-        case 'missed': return Icons.call_missed;
-        case 'dialed': return Icons.call_made;
-        case 'received': return Icons.call_received;
-        default: return Icons.call;
+        case 'missed':
+          return Icons.call_missed_rounded;
+        case 'dialed':
+          return Icons.call_made_rounded;
+        case 'received':
+          return Icons.call_received_rounded;
+        default:
+          return Icons.call_rounded;
       }
     }
   }
 
-  Color _getIconColor(String type) {
+  Color _getStatusColor(String type, String status, {required bool isDark}) {
+    if (type == 'missed' || status == 'declined' || status == 'rejected') {
+      return const Color(0xFFF43F5E);
+    }
     switch (type) {
-      case 'missed': return Colors.red;
-      case 'dialed': return Colors.blue;
-      case 'received': return Colors.green;
-      default: return Colors.grey;
+      case 'received':
+        return const Color(0xFF10B981);
+      case 'dialed':
+        return isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+      default:
+        return isDark ? Colors.grey[400]! : const Color(0xFF64748B);
     }
   }
 
   String _getTypeLabel(String type, String callType) {
     final bool isVideo = callType == 'video';
     switch (type) {
-      case 'missed': return isVideo ? "Missed Video Call" : "Missed Call";
-      case 'dialed': return isVideo ? "Outgoing Video Call" : "Outgoing Call";
-      case 'received': return isVideo ? "Incoming Video Call" : "Incoming Call";
-      default: return isVideo ? "Video Call" : "Call";
+      case 'missed':
+        return isVideo ? "Missed Video Call" : "Missed Call";
+      case 'dialed':
+        return isVideo ? "Outgoing Video Call" : "Outgoing Call";
+      case 'received':
+        return isVideo ? "Incoming Video Call" : "Incoming Call";
+      default:
+        return isVideo ? "Video Call" : "Call";
     }
   }
 
   String _formatFullDate(String? iso) {
-    if (iso == null) return "";
-    final date = DateTime.parse(iso).toLocal();
-    return DateFormat('MMM d, yyyy').format(date);
+    if (iso == null || iso.isEmpty) return "";
+    final parsed = DateTime.tryParse(iso)?.toLocal();
+    if (parsed == null) return "";
+    return DateFormat('MMM d, yyyy').format(parsed);
   }
 
   String _formatTime(String? iso) {
-    if (iso == null) return "";
-    final date = DateTime.parse(iso).toLocal();
-    return DateFormat('h:mm a').format(date);
+    if (iso == null || iso.isEmpty) return "";
+    final parsed = DateTime.tryParse(iso)?.toLocal();
+    if (parsed == null) return "";
+    return DateFormat('h:mm a').format(parsed);
   }
 
-  // ✅ HELPER: Formats seconds into h, m, s
   String _formatDuration(dynamic durationData) {
     if (durationData == null) return "0s";
-    
+
     int totalSeconds = 0;
     if (durationData is int) {
       totalSeconds = durationData;
@@ -341,18 +700,18 @@ class CallLogDetailScreen extends ConsumerWidget {
       totalSeconds = int.tryParse(durationData.toString()) ?? 0;
     }
 
-    if (totalSeconds == 0) return "0s";
+    if (totalSeconds <= 0) return "0s";
     if (totalSeconds < 60) return "${totalSeconds}s";
-    
-    int minutes = totalSeconds ~/ 60;
-    int seconds = totalSeconds % 60;
-    
+
+    final int minutes = totalSeconds ~/ 60;
+    final int seconds = totalSeconds % 60;
+
     if (minutes < 60) {
       return "${minutes}m ${seconds > 0 ? '${seconds}s' : ''}".trim();
     }
-    
-    int hours = minutes ~/ 60;
-    int remainingMinutes = minutes % 60;
+
+    final int hours = minutes ~/ 60;
+    final int remainingMinutes = minutes % 60;
     return "${hours}h ${remainingMinutes}m";
   }
 }

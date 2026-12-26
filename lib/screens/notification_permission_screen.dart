@@ -1,17 +1,20 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:permission_handler/permission_handler.dart'; 
 import 'package:flutter/foundation.dart';
-import 'package:auto_start_flutter/auto_start_flutter.dart'; // ✅ Added AutoStart package
-import 'dart:ui'; 
+import 'package:auto_start_flutter/auto_start_flutter.dart';
 import '../services/notification_service.dart';
 
 class NotificationPermissionScreen extends StatefulWidget {
   final String nextPath;
+  final Map<String, dynamic>? pendingNavigation;
 
-  const NotificationPermissionScreen({super.key, required this.nextPath});
+  const NotificationPermissionScreen({
+    super.key,
+    required this.nextPath,
+    this.pendingNavigation,
+  });
 
   @override
   State<NotificationPermissionScreen> createState() => _NotificationPermissionScreenState();
@@ -38,98 +41,76 @@ class _NotificationPermissionScreenState extends State<NotificationPermissionScr
 
   Future<void> _complete(bool granted) async {
     setState(() => _isLoading = true);
-    
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('has_seen_notification_prompt', true);
 
-    if (granted) {
-      // 1. Explicitly trigger the native OS notification permission popup
-      if (!kIsWeb) {
-        await Permission.notification.request();
-      }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('has_seen_notification_prompt', true);
 
-      // 2. Initialize Firebase's internal permission state
-      await NotificationService().requestPermission();
-      
-      // 3. Android-Specific Background Call Permissions
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        
-        // A. Request System Alert for CallKit (Full Screen Intents)
-        final status = await Permission.systemAlertWindow.status;
-        if (!status.isGranted) {
-           await Permission.systemAlertWindow.request();
-        }
+      if (granted) {
+        // FirebaseMessaging.requestPermission() handles both Android 13+ and iOS in a single prompt
+        await NotificationService().requestPermission();
 
-        // B. Request Battery Optimization Bypass (Prevents background socket death)
-        bool isRestricted = await Permission.ignoreBatteryOptimizations.isDenied;
-        if (isRestricted && mounted) {
-          await showDialog(
-            context: context,
-            barrierDismissible: false,
-            builder: (context) => AlertDialog(
-              backgroundColor: const Color(0xFF1F2C34),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: const Text('Keep Calls Connected', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-              content: const Text(
-                'To ensure you receive incoming Alumni calls even when the app is closed, please set battery optimization to "Unrestricted" in the next screen.',
-                style: TextStyle(color: Colors.white70, height: 1.4),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () async {
-                    Navigator.pop(context);
-                    await Permission.ignoreBatteryOptimizations.request();
-                  },
-                  child: const Text('Allow', style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold)),
-                ),
-              ],
-            ),
-          );
-        }
-
-        // C. Request AutoStart Bypass (Prevents Task Killers on Xiaomi/Oppo/Vivo)
-        try {
-          var isAutoStartAvail = await isAutoStartAvailable;
-          if (isAutoStartAvail == true && mounted) {
-            await showDialog(
-              context: context,
-              barrierDismissible: false,
-              builder: (context) => AlertDialog(
-                backgroundColor: const Color(0xFF1F2C34),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                title: const Text('Enable AutoStart', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                content: const Text(
-                  'Your device requires AutoStart to ring for background calls. Please toggle it ON for ASCON Connect in the next screen.',
-                  style: TextStyle(color: Colors.white70, height: 1.4),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () async {
-                      Navigator.pop(context);
-                      await getAutoStartPermission();
-                    },
-                    child: const Text('Enable', style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold)),
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+          try {
+            var isAutoStartAvail = await isAutoStartAvailable;
+            if (isAutoStartAvail == true && mounted) {
+              final shouldOpenAutoStart = await showDialog<bool>(
+                context: context,
+                barrierDismissible: true,
+                builder: (ctx) => AlertDialog(
+                  backgroundColor: const Color(0xFF1F2C34),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                  title: const Text('Enable AutoStart',
+                      style: TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.bold)),
+                  content: const Text(
+                    'Your device may require AutoStart to ring for background calls. Would you like to enable it for ASCON Alumni?',
+                    style: TextStyle(color: Colors.white70, height: 1.4),
                   ),
-                ],
-              ),
-            );
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Skip',
+                          style: TextStyle(color: Colors.white70)),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Enable',
+                          style: TextStyle(
+                              color: Colors.greenAccent,
+                              fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+              );
+
+              if (shouldOpenAutoStart == true) {
+                await getAutoStartPermission();
+              }
+            }
+          } catch (e) {
+            debugPrint('AutoStart error: $e');
           }
-        } catch (e) {
-          debugPrint('AutoStart error: $e');
         }
       }
-    }
 
-    if (mounted) {
-      context.go(widget.nextPath);
+      if (mounted) {
+        context.go(widget.nextPath, extra: widget.pendingNavigation);
+      }
+    } catch (e) {
+      debugPrint("Permission flow error: $e");
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color primaryGreen = const Color(0xFF1B5E3A);
-    final Color accentGold = const Color(0xFFD4AF37);
+    const Color primaryGreen = Color(0xFF1B5E3A);
+    const Color accentGold = Color(0xFFD4AF37);
     final Color bg = isDark ? const Color(0xFF121212) : Colors.white;
     final Color cardBg = isDark ? const Color(0xFF1E1E1E) : Colors.white;
 
@@ -140,11 +121,11 @@ class _NotificationPermissionScreenState extends State<NotificationPermissionScr
           // BACKGROUND DECORATION
           Positioned(
             top: -100, right: -100,
-            child: Container(width: 300, height: 300, decoration: BoxDecoration(shape: BoxShape.circle, color: primaryGreen.withOpacity(0.05))),
+            child: Container(width: 300, height: 300, decoration: BoxDecoration(shape: BoxShape.circle, color: primaryGreen.withValues(alpha: 0.05))),
           ),
           Positioned(
             bottom: -50, left: -50,
-            child: Container(width: 200, height: 200, decoration: BoxDecoration(shape: BoxShape.circle, color: accentGold.withOpacity(0.05))),
+            child: Container(width: 200, height: 200, decoration: BoxDecoration(shape: BoxShape.circle, color: accentGold.withValues(alpha: 0.05))),
           ),
 
           SafeArea(
@@ -179,7 +160,7 @@ class _NotificationPermissionScreenState extends State<NotificationPermissionScr
                                       borderRadius: BorderRadius.circular(30),
                                       boxShadow: [
                                         BoxShadow(
-                                          color: Colors.black.withOpacity(isDark ? 0.3 : 0.1),
+                                          color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.1),
                                           blurRadius: 30,
                                           offset: const Offset(0, 15),
                                         ),
@@ -203,7 +184,7 @@ class _NotificationPermissionScreenState extends State<NotificationPermissionScr
                                               gradient: LinearGradient(
                                                 begin: Alignment.topCenter,
                                                 end: Alignment.bottomCenter,
-                                                colors: [Colors.transparent, Colors.black.withOpacity(0.3)],
+                                                colors: [Colors.transparent, Colors.black.withValues(alpha: 0.3)],
                                               ),
                                             ),
                                           ),
@@ -220,7 +201,7 @@ class _NotificationPermissionScreenState extends State<NotificationPermissionScr
                                         decoration: BoxDecoration(
                                           color: Colors.white,
                                           shape: BoxShape.circle,
-                                          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.2), blurRadius: 10, offset: const Offset(0, 4))],
+                                          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.2), blurRadius: 10, offset: const Offset(0, 4))],
                                         ),
                                         child: Icon(Icons.notifications_active_rounded, color: primaryGreen, size: 24),
                                       ),
@@ -239,13 +220,13 @@ class _NotificationPermissionScreenState extends State<NotificationPermissionScr
                       Text(
                         "Stay in the loop",
                         textAlign: TextAlign.center,
-                        style: GoogleFonts.lato(fontSize: 20, fontWeight: FontWeight.w900, color: isDark ? Colors.white : const Color(0xFF2D3436)),
+                        style: AppFonts.text(fontSize: 20, fontWeight: FontWeight.w900, color: isDark ? Colors.white : const Color(0xFF2D3436)),
                       ),
                       const SizedBox(height: 10),
                       Text(
                         "Enable notifications to get real-time updates on reunions, opportunities, and the latest news from ASCON.",
                         textAlign: TextAlign.center,
-                        style: GoogleFonts.lato(fontSize: 14, height: 1.4, color: isDark ? Colors.white70 : Colors.grey[600]),
+                        style: AppFonts.text(fontSize: 14, height: 1.4, color: isDark ? Colors.white70 : Colors.grey[600]),
                       ),
 
                       const Spacer(),
@@ -263,13 +244,13 @@ class _NotificationPermissionScreenState extends State<NotificationPermissionScr
                           ),
                           child: _isLoading
                               ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                              : Text("Turn on Notifications", style: GoogleFonts.lato(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                              : Text("Turn on Notifications", style: AppFonts.text(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
                         ),
                       ),
                       
                       TextButton(
                         onPressed: _isLoading ? null : () => _complete(false),
-                        child: Text("Maybe Later", style: GoogleFonts.lato(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.grey)),
+                        child: Text("Maybe Later", style: AppFonts.text(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.grey)),
                       ),
                       
                       const SizedBox(height: 10),

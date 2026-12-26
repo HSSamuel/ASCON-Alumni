@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart'; // ✅ IMPORTED: Needed for HardwareKeyboard events
+import 'package:flutter/services.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import '../../models/chat_objects.dart';
 
 class ChatInputArea extends StatefulWidget {
@@ -52,33 +53,41 @@ class ChatInputArea extends StatefulWidget {
 }
 
 class _ChatInputAreaState extends State<ChatInputArea> {
-  bool _isSending = false;
+  DateTime? _lastSendAt;
 
   void _handleSend() {
-    if (_isSending || widget.controller.text.trim().isEmpty) return;
-
-    setState(() {
-      _isSending = true;
-    });
-
+    if (widget.controller.text.trim().isEmpty) return;
+    final now = DateTime.now();
+    // Lightweight 150ms double-tap guard without blocking rapid typing
+    if (_lastSendAt != null &&
+        now.difference(_lastSendAt!).inMilliseconds < 150) {
+      return;
+    }
+    _lastSendAt = now;
     widget.onSendMessage();
-
-    Future.delayed(const Duration(milliseconds: 800), () {
-      if (mounted) {
-        setState(() {
-          _isSending = false;
-        });
-      }
-    });
   }
 
   @override
   Widget build(BuildContext context) {
+    final cardColor = Theme.of(context).cardColor;
+    final Color pillBg =
+        widget.isDark ? const Color(0xFF232D29) : const Color(0xFFF1F5F9);
+    final Color borderColor = widget.isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : const Color(0xFFE2E8F0);
+    final Color textColor =
+        widget.isDark ? Colors.white : const Color(0xFF0F172A);
+    final Color subTextColor =
+        widget.isDark ? Colors.grey[400]! : const Color(0xFF64748B);
+
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: widget.controller,
       builder: (context, value, child) {
         final bool hasText = value.text.trim().isNotEmpty;
         final bool showSend = hasText || widget.isRecording || kIsWeb;
+        final bool sendDisabled = kIsWeb && !hasText && !widget.isRecording;
+        final Color accentColor =
+            widget.isDark ? const Color(0xFF34D399) : widget.primaryColor;
 
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -86,136 +95,241 @@ class _ChatInputAreaState extends State<ChatInputArea> {
             // 1. Reply/Edit Preview
             if (widget.replyingTo != null || widget.editingMessage != null)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                color: widget.isDark ? Colors.grey[850] : Colors.grey[100],
+                margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: pillBg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: borderColor),
+                ),
                 child: Row(
                   children: [
-                    Icon(widget.editingMessage != null ? Icons.edit : Icons.reply, color: widget.primaryColor, size: 20),
-                    const SizedBox(width: 12),
+                    Container(
+                      width: 3,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            widget.editingMessage != null 
-                                ? "Editing Message" 
+                            widget.editingMessage != null
+                                ? "Editing Message"
                                 : "Replying to ${widget.replyingTo!.senderId == widget.myUserId ? 'Yourself' : (widget.replyingTo!.senderName ?? 'User')}",
-                            style: TextStyle(fontWeight: FontWeight.bold, color: widget.primaryColor),
+                            style: AppFonts.text(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: accentColor,
+                            ),
                           ),
+                          const SizedBox(height: 1),
                           Text(
-                            widget.editingMessage != null 
-                                ? widget.editingMessage!.text 
-                                : (widget.replyingTo!.type == 'text' ? widget.replyingTo!.text : "Media"),
-                            maxLines: 1, 
+                            widget.editingMessage != null
+                                ? widget.editingMessage!.text
+                                : (widget.replyingTo!.type == 'text'
+                                    ? widget.replyingTo!.text
+                                    : "Media attachment"),
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12, color: Colors.grey),
+                            style: AppFonts.text(
+                              fontSize: 12,
+                              color: subTextColor,
+                            ),
                           ),
                         ],
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.close, size: 20), 
-                      onPressed: widget.editingMessage != null ? widget.onCancelEdit : widget.onCancelReply
-                    )
+                      icon: Icon(Icons.close_rounded,
+                          size: 18, color: subTextColor),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: widget.editingMessage != null
+                          ? widget.onCancelEdit
+                          : widget.onCancelReply,
+                    ),
                   ],
                 ),
               ),
 
             // 2. Main Input Row
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-              color: widget.isDark ? const Color(0xFF1E1E1E) : Colors.white,
-              child: SafeArea(
-                child: Row(
-                  children: [
-                    // Attach Button
-                    if (!widget.isRecording) 
-                      IconButton(
-                        icon: Icon(Icons.add_circle_outline, color: widget.primaryColor, size: 28), 
-                        onPressed: widget.onAttachmentMenu,
-                        tooltip: "Attach",
-                      ),
-                    const SizedBox(width: 4),
-
-                    // Text Field or Recording Indicator
-                    Expanded(
-                      child: Container(
-                        constraints: const BoxConstraints(maxHeight: 100),
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: widget.isDark ? Colors.grey[900] : const Color(0xFFF2F4F5), 
-                          borderRadius: BorderRadius.circular(24)
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              color: cardColor,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (!widget.isRecording) ...[
+                    Tooltip(
+                      message: "Attach",
+                      child: Material(
+                        color: pillBg,
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: widget.onAttachmentMenu,
+                          child: SizedBox(
+                            width: 40,
+                            height: 40,
+                            child: Icon(
+                              Icons.add_rounded,
+                              color: accentColor,
+                              size: 22,
+                            ),
+                          ),
                         ),
-                        child: widget.isRecording 
-                          ? Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween, 
-                              children: [
-                                const Icon(Icons.mic, color: Colors.red, size: 20), 
-                                Text("Recording... ${widget.recordDuration ~/ 60}:${(widget.recordDuration % 60).toString().padLeft(2, '0')}", style: const TextStyle(fontWeight: FontWeight.bold)), 
-                                TextButton(onPressed: widget.onCancelRecording, child: const Text("Cancel", style: TextStyle(color: Colors.red)))
-                              ]
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: Container(
+                      constraints:
+                          const BoxConstraints(minHeight: 42, maxHeight: 112),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      decoration: BoxDecoration(
+                        color: pillBg,
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: borderColor),
+                      ),
+                      child: widget.isRecording
+                          ? SizedBox(
+                              height: 42,
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.mic_rounded,
+                                      color: Color(0xFFF43F5E), size: 19),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      "Recording ${widget.recordDuration ~/ 60}:${(widget.recordDuration % 60).toString().padLeft(2, '0')}",
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppFonts.text(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13.5,
+                                        color: textColor,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: widget.onCancelRecording,
+                                    child: Text(
+                                      "Cancel",
+                                      style: AppFonts.text(
+                                        color: const Color(0xFFF43F5E),
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             )
-                          // ✅ ADDED: Focus interceptor for sending messages via physical Enter key
                           : Focus(
+                              skipTraversal: true,
                               onKeyEvent: (node, event) {
-                                if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.enter) {
-                                  if (HardwareKeyboard.instance.isShiftPressed) {
-                                    return KeyEventResult.ignored; // Insert new line on Shift+Enter
-                                  } else {
-                                    if (hasText && !_isSending) {
-                                      _handleSend(); 
-                                    }
-                                    return KeyEventResult.handled; // Prevent newline insertion
+                                final bool isDesktopOrWeb = kIsWeb ||
+                                    defaultTargetPlatform ==
+                                        TargetPlatform.windows ||
+                                    defaultTargetPlatform ==
+                                        TargetPlatform.macOS ||
+                                    defaultTargetPlatform ==
+                                        TargetPlatform.linux;
+                                if (isDesktopOrWeb &&
+                                    event is KeyDownEvent &&
+                                    event.logicalKey ==
+                                        LogicalKeyboardKey.enter) {
+                                  if (HardwareKeyboard.instance.isShiftPressed ||
+                                      widget.controller.value.composing.isValid) {
+                                    return KeyEventResult.ignored;
                                   }
+                                  if (hasText) _handleSend();
+                                  return KeyEventResult.handled;
                                 }
                                 return KeyEventResult.ignored;
                               },
                               child: TextField(
-                                controller: widget.controller, 
+                                controller: widget.controller,
                                 focusNode: widget.focusNode,
-                                maxLines: null, 
+                                maxLength: 5000,
+                                maxLines: null,
                                 minLines: 1,
                                 onChanged: widget.onTyping,
-                                cursorColor: widget.isDark ? const Color(0xFFD4AF37) : widget.primaryColor,
-                                style: TextStyle(color: widget.isDark ? Colors.white : Colors.black87),
-                                decoration: InputDecoration(
-                                  hintText: "Message...", 
-                                  border: InputBorder.none,
-                                  hintStyle: TextStyle(color: widget.isDark ? Colors.white54 : Colors.grey),
-                                  contentPadding: const EdgeInsets.symmetric(vertical: 14) 
+                                cursorColor: widget.isDark
+                                    ? const Color(0xFF10B981)
+                                    : widget.primaryColor,
+                                style: AppFonts.body(
+                                  fontSize: 14.5,
+                                  color: textColor,
                                 ),
-                                textCapitalization: TextCapitalization.sentences,
+                                decoration: InputDecoration(
+                                  filled: false,
+                                  isDense: true,
+                                  counterText: "",
+                                  hintText: "Write a message...",
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                  hintStyle: AppFonts.body(
+                                    fontSize: 14.5,
+                                    color: subTextColor,
+                                  ),
+                                  contentPadding:
+                                      const EdgeInsets.symmetric(vertical: 11),
+                                ),
+                                textCapitalization:
+                                    TextCapitalization.sentences,
                                 keyboardType: TextInputType.multiline,
                               ),
                             ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: showSend ? "Send" : "Record",
+                    child: Material(
+                      color: sendDisabled
+                          ? (widget.isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : const Color(0xFFE2E8F0))
+                          : widget.primaryColor,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: sendDisabled
+                            ? null
+                            : () {
+                                if (widget.isRecording) {
+                                  widget.onStopRecording();
+                                } else if (hasText) {
+                                  _handleSend();
+                                } else if (!kIsWeb) {
+                                  widget.onStartRecording();
+                                }
+                              },
+                        child: SizedBox(
+                          width: 42,
+                          height: 42,
+                          child: Icon(
+                            showSend ? Icons.send_rounded : Icons.mic_rounded,
+                            color: sendDisabled
+                                ? (widget.isDark
+                                    ? Colors.white38
+                                    : const Color(0xFF94A3B8))
+                                : Colors.white,
+                            size: 19,
+                          ),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    
-                    // Send/Mic Button
-                    Container(
-                      decoration: BoxDecoration(
-                        color: _isSending ? Colors.grey : widget.primaryColor, 
-                        shape: BoxShape.circle,
-                      ),
-                      child: IconButton(
-                        icon: _isSending 
-                            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                            : Icon(showSend ? Icons.send : Icons.mic, color: Colors.white, size: 22),
-                        onPressed: _isSending ? null : () {
-                          if (widget.isRecording) {
-                            widget.onStopRecording();
-                          } else if (hasText) {
-                            _handleSend(); 
-                          } else if (!kIsWeb) {
-                            widget.onStartRecording();
-                          }
-                        },
-                        tooltip: showSend ? "Send" : "Record",
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ],

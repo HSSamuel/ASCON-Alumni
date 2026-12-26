@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import '../router.dart'; 
+import '../router.dart';
+import '../utils/pwa_bridge.dart';
 
 class WebDownloadBanner extends StatefulWidget {
   final Widget child;
@@ -12,10 +14,66 @@ class WebDownloadBanner extends StatefulWidget {
 }
 
 class _WebDownloadBannerState extends State<WebDownloadBanner> {
-  bool _isVisible = kIsWeb; 
+  static const String _dismissKey = 'web_banner_dismissed';
+  bool _isVisible = false;
+  String _currentPath = '/';
+
+  @override
+  void initState() {
+    super.initState();
+    if (kIsWeb) {
+      _currentPath = appRouter.routerDelegate.currentConfiguration.uri.path;
+      appRouter.routerDelegate.addListener(_onRouteChanged);
+      _loadVisibility();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (kIsWeb) {
+      appRouter.routerDelegate.removeListener(_onRouteChanged);
+    }
+    super.dispose();
+  }
+
+  void _onRouteChanged() {
+    final nextPath = appRouter.routerDelegate.currentConfiguration.uri.path;
+    if (mounted && nextPath != _currentPath) {
+      setState(() => _currentPath = nextPath);
+    }
+  }
+
+  bool get _isHiddenOnCurrentRoute =>
+      _currentPath.isEmpty ||
+      _currentPath == '/' ||
+      _currentPath == '/landing' ||
+      _currentPath == '/login' ||
+      _currentPath == '/update' ||
+      _currentPath.startsWith('/call') ||
+      _currentPath.startsWith('/reset-password');
+
+  Future<void> _loadVisibility() async {
+    if (isRunningAsInstalledPwa()) return;
+    final prefs = await SharedPreferences.getInstance();
+    final dismissed = prefs.getBool(_dismissKey) ?? false;
+    if (mounted && !dismissed) {
+      setState(() => _isVisible = true);
+    }
+  }
+
+  Future<void> _dismissBanner() async {
+    setState(() => _isVisible = false);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_dismissKey, true);
+  }
 
   void _triggerInstall() {
-    _showManualInstructions();
+    final triggered = triggerNativePwaInstall();
+    if (triggered) {
+      _dismissBanner();
+    } else {
+      _showManualInstructions();
+    }
   }
 
   void _showManualInstructions() {
@@ -33,17 +91,25 @@ class _WebDownloadBannerState extends State<WebDownloadBanner> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(c), 
-            child: const Text("GOT IT", style: TextStyle(color: Color(0xFF1B5E3A), fontWeight: FontWeight.bold))
+            onPressed: () => Navigator.pop(c),
+            child: Text(
+              "GOT IT",
+              style: TextStyle(
+                color: Theme.of(c).brightness == Brightness.dark
+                    ? Colors.green[300]
+                    : const Color(0xFF1B5E3A),
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           )
         ],
-      )
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!_isVisible) return widget.child;
+    if (!_isVisible || _isHiddenOnCurrentRoute) return widget.child;
 
     return Column(
       children: [
@@ -59,11 +125,12 @@ class _WebDownloadBannerState extends State<WebDownloadBanner> {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: Image.asset(
-                      'assets/icon_logo.png', 
-                      width: 40, 
-                      height: 40, 
-                      fit: BoxFit.cover, 
-                      errorBuilder: (c, e, s) => const Icon(Icons.web, color: Colors.white)
+                      'assets/logo.png',
+                      width: 40,
+                      height: 40,
+                      fit: BoxFit.cover,
+                      errorBuilder: (c, e, s) =>
+                          const Icon(Icons.web, color: Colors.white),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -77,7 +144,7 @@ class _WebDownloadBannerState extends State<WebDownloadBanner> {
                           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13), 
                         ),
                         Text(
-                          "Get the fast, lightweight web version.",
+                          "Install ASCON Alumni for quick access.",
                           style: TextStyle(color: Colors.white70, fontSize: 11), 
                         ),
                       ],
@@ -85,27 +152,37 @@ class _WebDownloadBannerState extends State<WebDownloadBanner> {
                   ),
                   const SizedBox(width: 8),
                   
-                  GestureDetector(
-                    onTap: _triggerInstall,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const Text(
-                        "INSTALL", 
-                        style: TextStyle(color: Color(0xFF1B5E3A), fontWeight: FontWeight.bold, fontSize: 12) 
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: _triggerInstall,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Text(
+                          "INSTALL",
+                          style: TextStyle(
+                              color: Color(0xFF1B5E3A),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12),
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                    
-                  GestureDetector(
-                    onTap: () => setState(() => _isVisible = false),
-                    child: const Padding(
-                      padding: EdgeInsets.all(8.0),
-                      child: Icon(Icons.close, color: Colors.white70, size: 20),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: _dismissBanner,
+                      child: const Padding(
+                        padding: EdgeInsets.all(8.0),
+                        child:
+                            Icon(Icons.close, color: Colors.white70, size: 20),
+                      ),
                     ),
                   ),
                 ],

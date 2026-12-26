@@ -1,7 +1,7 @@
+import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter_linkify/flutter_linkify.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 class PostImageGallery extends StatelessWidget {
   final List<String> images;
@@ -16,6 +16,7 @@ class PostImageGallery extends StatelessWidget {
       ),
       child: CachedNetworkImage(
         imageUrl: images[index],
+        memCacheWidth: images.length == 1 ? 1200 : 800,
         fit: fit,
         placeholder: (context, url) => Container(color: isDark ? Colors.grey[900] : Colors.grey[200]),
         errorWidget: (context, url, error) => Container(
@@ -32,12 +33,14 @@ class PostImageGallery extends StatelessWidget {
 
     const double spacing = 2.0;
 
-    // 1 Image: Full width
+    // 1 Image: Preserve full flyer/portrait framing without clipping
     if (images.length == 1) {
       return Container(
         width: double.infinity,
-        constraints: const BoxConstraints(maxHeight: 350), // Allows tall images to look good
-        child: _buildImage(context, 0, fit: BoxFit.cover),
+        constraints: const BoxConstraints(minHeight: 180, maxHeight: 480),
+        color: isDark ? const Color(0xFF141414) : const Color(0xFFF3F4F6),
+        alignment: Alignment.center,
+        child: _buildImage(context, 0, fit: BoxFit.contain),
       );
     }
 
@@ -86,7 +89,7 @@ class PostImageGallery extends StatelessWidget {
                             MaterialPageRoute(builder: (_) => FullScreenGallery(images: images, initialIndex: 2)),
                           ),
                           child: Container(
-                            color: Colors.black.withOpacity(0.5),
+                            color: Colors.black.withValues(alpha: 0.5),
                             alignment: Alignment.center,
                             child: Text(
                               '+${images.length - 3}',
@@ -131,8 +134,9 @@ class _FullScreenGalleryState extends State<FullScreenGallery> {
   @override
   void initState() {
     super.initState();
-    _currentIndex = widget.initialIndex;
-    _pageController = PageController(initialPage: widget.initialIndex);
+    final int maxIdx = widget.images.isEmpty ? 0 : widget.images.length - 1;
+    _currentIndex = widget.initialIndex.clamp(0, maxIdx);
+    _pageController = PageController(initialPage: _currentIndex);
   }
 
   @override
@@ -147,7 +151,7 @@ class _FullScreenGalleryState extends State<FullScreenGallery> {
       backgroundColor: Colors.black,
       extendBodyBehindAppBar: true,
       appBar: AppBar(
-        backgroundColor: Colors.black.withOpacity(0.4),
+        backgroundColor: Colors.black.withValues(alpha: 0.4),
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.white),
         title: widget.images.length > 1 
@@ -159,7 +163,10 @@ class _FullScreenGalleryState extends State<FullScreenGallery> {
         // ✅ FIX 2: Dynamically lock the PageView physics to prevent it from stealing the pan gesture
         physics: _isZoomed ? const NeverScrollableScrollPhysics() : const BouncingScrollPhysics(),
         itemCount: widget.images.length,
-        onPageChanged: (index) => setState(() => _currentIndex = index),
+        onPageChanged: (index) => setState(() {
+          _currentIndex = index;
+          _isZoomed = false;
+        }),
         itemBuilder: (context, index) {
           return _ZoomableGalleryImage(
             imageUrl: widget.images[index],
@@ -189,92 +196,260 @@ class _ZoomableGalleryImage extends StatefulWidget {
   State<_ZoomableGalleryImage> createState() => _ZoomableGalleryImageState();
 }
 
-class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage> with SingleTickerProviderStateMixin {
+class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
+    with SingleTickerProviderStateMixin {
+  static const double _maxScale = 6.0;
+
   late TransformationController _transformationController;
   late AnimationController _animationController;
   Animation<Matrix4>? _animation;
   TapDownDetails? _doubleTapDetails;
-  
+
+  ImageStream? _imageStream;
+  ImageStreamListener? _imageStreamListener;
+  Size? _naturalImageSize;
+  Size _viewportSize = Size.zero;
+  bool _isClamping = false;
   bool _isCurrentlyZoomed = false;
 
   @override
   void initState() {
     super.initState();
-    _transformationController = TransformationController();
-    
-    // ✅ FIX 4: Listen to the transformation matrix to detect scaling
-    _transformationController.addListener(_onTransformationChanged);
-    
-    _animationController = AnimationController(vsync: this, duration: const Duration(milliseconds: 250))
-      ..addListener(() => _transformationController.value = _animation!.value);
+    _transformationController = TransformationController()
+      ..addListener(_onTransformationChanged);
+
+    _animationController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 250),
+    )..addListener(() {
+        final anim = _animation;
+        if (anim != null) {
+          _transformationController.value = anim.value;
+        }
+      });
+
+    _resolveImageSize();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ZoomableGalleryImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl) {
+      _naturalImageSize = null;
+      _transformationController.value = Matrix4.identity();
+      _resolveImageSize();
+    }
+  }
+
+  void _detachImageStream() {
+    if (_imageStream != null && _imageStreamListener != null) {
+      _imageStream!.removeListener(_imageStreamListener!);
+    }
+    _imageStream = null;
+    _imageStreamListener = null;
+  }
+
+  void _resolveImageSize() {
+    _detachImageStream();
+    if (!widget.imageUrl.startsWith('http')) return;
+
+    final ImageProvider provider = kIsWeb
+        ? NetworkImage(widget.imageUrl)
+        : CachedNetworkImageProvider(widget.imageUrl);
+    final stream = provider.resolve(ImageConfiguration.empty);
+    _imageStream = stream;
+    _imageStreamListener = ImageStreamListener(
+      (ImageInfo info, bool _) {
+        final nextSize = Size(
+          info.image.width.toDouble(),
+          info.image.height.toDouble(),
+        );
+        if (mounted && _naturalImageSize != nextSize) {
+          _naturalImageSize = nextSize;
+          _onTransformationChanged();
+        }
+      },
+      onError: (_, __) {},
+    );
+    stream.addListener(_imageStreamListener!);
+  }
+
+  Size _computeFittedSize(Size viewport) {
+    final natural = _naturalImageSize;
+    if (natural == null || natural.width <= 0 || natural.height <= 0) {
+      return viewport;
+    }
+    final double fitScale = math.min(
+      viewport.width / natural.width,
+      viewport.height / natural.height,
+    );
+    return Size(natural.width * fitScale, natural.height * fitScale);
+  }
+
+  Matrix4 _clampMatrix(Matrix4 matrix, Size viewport) {
+    if (viewport.width <= 0 || viewport.height <= 0) return matrix;
+    final double s = matrix.getMaxScaleOnAxis().clamp(1.0, _maxScale);
+    if (s <= 1.001) return Matrix4.identity();
+
+    final Size fitted = _computeFittedSize(viewport);
+    final double offsetX = (viewport.width - fitted.width) / 2.0;
+    final double offsetY = (viewport.height - fitted.height) / 2.0;
+    final double scaledW = fitted.width * s;
+    final double scaledH = fitted.height * s;
+
+    final double tx = matrix.storage[12];
+    final double ty = matrix.storage[13];
+
+    final double clampedTx = scaledW <= viewport.width
+        ? (1.0 - s) * viewport.width / 2.0
+        : tx.clamp(
+            viewport.width - s * (offsetX + fitted.width),
+            -s * offsetX,
+          );
+
+    final double clampedTy = scaledH <= viewport.height
+        ? (1.0 - s) * viewport.height / 2.0
+        : ty.clamp(
+            viewport.height - s * (offsetY + fitted.height),
+            -s * offsetY,
+          );
+
+    return Matrix4.diagonal3Values(s, s, 1.0)
+      ..setTranslationRaw(clampedTx, clampedTy, 0.0);
   }
 
   void _onTransformationChanged() {
-    // Extract the current scale factor from the matrix
+    if (_isClamping) return;
+
+    if (_viewportSize != Size.zero) {
+      final current = _transformationController.value;
+      final clamped = _clampMatrix(current, _viewportSize);
+      final double ds = (clamped.storage[0] - current.storage[0]).abs();
+      final double dx = (clamped.storage[12] - current.storage[12]).abs();
+      final double dy = (clamped.storage[13] - current.storage[13]).abs();
+      if (ds > 0.001 || dx > 0.5 || dy > 0.5) {
+        _isClamping = true;
+        _transformationController.value = clamped;
+        _isClamping = false;
+      }
+    }
+
     final scale = _transformationController.value.getMaxScaleOnAxis();
-    
-    // Use a tiny buffer (1.01) to prevent accidental locks from minute micro-jitters
-    final bool isZoomed = scale > 1.01; 
+    final bool isZoomed = scale > 1.01;
 
     if (_isCurrentlyZoomed != isZoomed) {
       _isCurrentlyZoomed = isZoomed;
-      widget.onZoomChanged(isZoomed); // Notify parent PageView
+      widget.onZoomChanged(isZoomed);
     }
   }
 
   @override
   void dispose() {
+    _detachImageStream();
     _transformationController.removeListener(_onTransformationChanged);
     _transformationController.dispose();
     _animationController.dispose();
     super.dispose();
   }
 
-  void _handleDoubleTapDown(TapDownDetails details) => _doubleTapDetails = details;
+  void _handleDoubleTapDown(TapDownDetails details) =>
+      _doubleTapDetails = details;
 
   void _handleDoubleTap() {
     if (_animationController.isAnimating) return;
     final position = _doubleTapDetails?.localPosition;
     if (position == null) return;
 
-    if (_transformationController.value != Matrix4.identity()) {
+    final Size viewport =
+        _viewportSize != Size.zero ? _viewportSize : MediaQuery.sizeOf(context);
+    final bool isZoomed =
+        _transformationController.value.getMaxScaleOnAxis() > 1.05;
+
+    if (isZoomed) {
       _animation = Matrix4Tween(
         begin: _transformationController.value,
         end: Matrix4.identity(),
-      ).animate(CurveTween(curve: Curves.easeInOut).animate(_animationController));
+      ).animate(
+          CurveTween(curve: Curves.easeInOut).animate(_animationController));
       _animationController.forward(from: 0);
     } else {
-      const double scale = 2.5;
-      final x = -position.dx * (scale - 1);
-      final y = -position.dy * (scale - 1);
-      final zoomedMatrix = Matrix4.identity()
-        ..translate(x, y)
-        ..scale(scale);
+      final Size fitted = _computeFittedSize(viewport);
+      final double fillScale = math.max(
+        fitted.width > 0 ? viewport.width / fitted.width : 1.0,
+        fitted.height > 0 ? viewport.height / fitted.height : 1.0,
+      );
+      final double scale = fillScale.clamp(2.5, 4.5);
+
+      final double rawX = -position.dx * (scale - 1.0);
+      final double rawY = -position.dy * (scale - 1.0);
+      final Matrix4 rawTarget = Matrix4.diagonal3Values(scale, scale, 1.0)
+        ..setTranslationRaw(rawX, rawY, 0.0);
+      final Matrix4 zoomedMatrix = _clampMatrix(rawTarget, viewport);
+
       _animation = Matrix4Tween(
         begin: _transformationController.value,
         end: zoomedMatrix,
-      ).animate(CurveTween(curve: Curves.easeInOut).animate(_animationController));
+      ).animate(
+          CurveTween(curve: Curves.easeInOut).animate(_animationController));
       _animationController.forward(from: 0);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onDoubleTapDown: _handleDoubleTapDown,
-      onDoubleTap: _handleDoubleTap,
-      child: InteractiveViewer(
-        transformationController: _transformationController,
-        panEnabled: true,
-        minScale: 1.0,
-        maxScale: 6.0,
-        child: CachedNetworkImage(
-          imageUrl: widget.imageUrl,
-          fit: BoxFit.contain,
-          placeholder: (context, url) => const Center(child: CircularProgressIndicator(color: Colors.white)),
-          errorWidget: (context, url, error) => const Center(child: Icon(Icons.broken_image, color: Colors.white38, size: 60)),
-        ),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _viewportSize = constraints.biggest;
+        return GestureDetector(
+          onDoubleTapDown: _handleDoubleTapDown,
+          onDoubleTap: _handleDoubleTap,
+          child: SizedBox.expand(
+            child: InteractiveViewer(
+              transformationController: _transformationController,
+              panEnabled: true,
+              boundaryMargin: EdgeInsets.zero,
+              minScale: 1.0,
+              maxScale: _maxScale,
+              child: SizedBox.expand(
+                child: kIsWeb
+                    ? Image.network(
+                        widget.imageUrl,
+                        fit: BoxFit.contain,
+                        loadingBuilder: (context, child, loadingProgress) {
+                          if (loadingProgress == null) return child;
+                          return const Center(
+                            child:
+                                CircularProgressIndicator(color: Colors.white),
+                          );
+                        },
+                        errorBuilder: (context, error, stackTrace) =>
+                            const Center(
+                          child: Icon(
+                            Icons.broken_image,
+                            color: Colors.white38,
+                            size: 60,
+                          ),
+                        ),
+                      )
+                    : CachedNetworkImage(
+                        imageUrl: widget.imageUrl,
+                        fit: BoxFit.contain,
+                        placeholder: (context, url) => const Center(
+                          child: CircularProgressIndicator(color: Colors.white),
+                        ),
+                        errorWidget: (context, url, error) => const Center(
+                          child: Icon(
+                            Icons.broken_image,
+                            color: Colors.white38,
+                            size: 60,
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

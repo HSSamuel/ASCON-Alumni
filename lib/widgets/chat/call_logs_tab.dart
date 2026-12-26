@@ -1,13 +1,15 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:intl/intl.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart'; 
 
 import '../../viewmodels/profile_view_model.dart'; 
 import '../../services/api_client.dart';
+import 'package:go_router/go_router.dart';
 import '../../services/socket_service.dart';
-import '../../screens/call_screen.dart';
+import '../../utils/call_utils.dart';
 import '../../screens/call_log_detail_screen.dart';
 
 class CallLogsTab extends ConsumerStatefulWidget {
@@ -17,36 +19,51 @@ class CallLogsTab extends ConsumerStatefulWidget {
   ConsumerState<CallLogsTab> createState() => _CallLogsTabState();
 }
 
-class _CallLogsTabState extends ConsumerState<CallLogsTab> {
+class _CallLogsTabState extends ConsumerState<CallLogsTab>
+    with AutomaticKeepAliveClientMixin {
   final ApiClient _api = ApiClient();
   final SocketService _socketService = SocketService();
-  
+
   bool _isLoading = true;
+  String? _fetchError;
   List<dynamic> _logs = [];
+  StreamSubscription? _callEventsSub;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
     super.initState();
     _fetchLogs();
-    _setupSocketListeners(); 
+    _setupSocketListeners();
+  }
+
+  @override
+  void dispose() {
+    _callEventsSub?.cancel();
+    super.dispose();
   }
 
   void _setupSocketListeners() {
-    _socketService.callEvents.listen((event) {
+    _callEventsSub = _socketService.callEvents.listen((event) {
       if (!mounted) return;
-      
+
       if (event['type'] == 'call_log_generated') {
         final newLog = event['data']?['log'];
         if (newLog != null) {
           setState(() {
-            _logs.insert(0, newLog); 
+            _logs.removeWhere((l) => l['_id'] == newLog['_id']);
+            _logs.insert(0, newLog);
             _isLoading = false;
           });
-          return; 
+          return;
         }
       }
-      
-      if (event['type'] == 'call_ended_remote' || event['type'] == 'call_failed') {
+
+      if (event['type'] == 'ended' ||
+          event['type'] == 'call_ended_remote' ||
+          event['type'] == 'call_failed') {
         Future.delayed(const Duration(seconds: 1), _fetchLogs);
       }
     });
@@ -54,47 +71,69 @@ class _CallLogsTabState extends ConsumerState<CallLogsTab> {
 
   Future<void> _fetchLogs() async {
     if (!mounted) return;
-    if (_logs.isEmpty) setState(() => _isLoading = true);
+    setState(() {
+      _fetchError = null;
+      if (_logs.isEmpty) _isLoading = true;
+    });
 
     try {
       final res = await _api.get('/api/calls');
-      
+
       if (res['success'] == true) {
-        final serverResponse = res['data']; 
+        final serverResponse = res['data'];
 
         if (serverResponse is Map && serverResponse['data'] is List) {
           if (mounted) {
             setState(() {
-              _logs = serverResponse['data'];
+              _logs = List<dynamic>.from(serverResponse['data'] as List);
               _isLoading = false;
+              _fetchError = null;
             });
           }
         } else if (serverResponse is List) {
           if (mounted) {
             setState(() {
-              _logs = serverResponse;
+              _logs = List<dynamic>.from(serverResponse);
               _isLoading = false;
+              _fetchError = null;
             });
           }
-        } else {
-          if (mounted) setState(() => _isLoading = false);
+        } else if (mounted) {
+          setState(() => _isLoading = false);
         }
-      } else {
-        if (mounted) setState(() => _isLoading = false);
+      } else if (mounted) {
+        setState(() {
+          _isLoading = false;
+          if (_logs.isEmpty) _fetchError = "Could not load call history.";
+        });
       }
     } catch (e) {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          if (_logs.isEmpty) {
+            _fetchError = "Could not load call history. Pull down to retry.";
+          }
+        });
+      }
     }
   }
 
-  Future<void> _deleteLog(String id) async {
+  Future<void> _deleteLogs(List<dynamic> targetLogs) async {
+    final ids = targetLogs
+        .map((l) => l['_id']?.toString())
+        .whereType<String>()
+        .toSet();
+    if (ids.isEmpty) return;
+
+    setState(() {
+      _logs.removeWhere((l) => ids.contains(l['_id']?.toString()));
+    });
+
     try {
-      setState(() {
-        _logs.removeWhere((l) => l['_id'] == id);
-      });
-      await _api.delete('/api/calls/$id');
+      await Future.wait(ids.map((id) => _api.delete('/api/calls/$id')));
     } catch (e) {
-      _fetchLogs(); 
+      _fetchLogs();
     }
   }
 
@@ -136,30 +175,59 @@ class _CallLogsTabState extends ConsumerState<CallLogsTab> {
     final userLogs = _logs.where((l) => l['remoteId'] == log['remoteId']).toList();
     final strictLogs = userLogs.map((e) => Map<String, dynamic>.from(e)).toList();
 
-    Navigator.push(context, MaterialPageRoute(
-      builder: (_) => CallLogDetailScreen(
-        name: log['remoteName'] ?? "Unknown",
-        avatar: log['remotePic'],
-        callerId: log['remoteId'], 
-        logs: strictLogs,
-      )
-    ));
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        builder: (_) => CallLogDetailScreen(
+          name: log['remoteName']?.toString() ?? "Unknown",
+          avatar: log['remotePic']?.toString(),
+          callerId: log['remoteId']?.toString(),
+          logs: strictLogs,
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     if (_isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
 
     if (_logs.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      return RefreshIndicator(
+        onRefresh: _fetchLogs,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           children: [
-            Icon(Icons.history, size: 48, color: Colors.grey[300]),
-            const SizedBox(height: 10),
-            Text("No call history", style: GoogleFonts.lato(color: Colors.grey)),
+            const SizedBox(height: 180),
+            Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    _fetchError != null
+                        ? Icons.cloud_off_outlined
+                        : Icons.history,
+                    size: 48,
+                    color: Colors.grey[300],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    _fetchError ?? "No call history",
+                    textAlign: TextAlign.center,
+                    style: AppFonts.text(color: Colors.grey),
+                  ),
+                  if (_fetchError != null) ...[
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: _fetchLogs,
+                      child: const Text("Retry"),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       );
@@ -170,18 +238,26 @@ class _CallLogsTabState extends ConsumerState<CallLogsTab> {
     return RefreshIndicator(
       onRefresh: _fetchLogs,
       child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.only(bottom: 80),
         itemCount: groupedLogs.length,
-        separatorBuilder: (c, i) => Divider(height: 1, indent: 70, color: Colors.grey.withOpacity(0.1)),
+        separatorBuilder: (c, i) => Divider(
+            height: 1, indent: 70, color: Colors.grey.withValues(alpha: 0.1)),
         itemBuilder: (context, index) {
           final group = groupedLogs[index];
-          final log = group['primary']; 
-          final int count = group['count'];
-          
-          final String type = log['type'] ?? 'dialed'; 
-          final String callType = log['callType'] ?? 'voice'; 
-          
+          final rawLog = group['primary'];
+          final log = rawLog is Map
+              ? Map<String, dynamic>.from(rawLog)
+              : <String, dynamic>{};
+          final int count = group['count'] is int ? group['count'] as int : 1;
+
+          final String type = log['type']?.toString() ?? 'dialed';
+          final String callType = log['callType']?.toString() ?? 'voice';
+          final String dismissKey =
+              (log['_id'] ?? 'call_group_$index').toString();
+
           return Dismissible(
-            key: Key(log['_id']), 
+            key: Key(dismissKey),
             direction: DismissDirection.endToStart,
             background: Container(
               color: Colors.red,
@@ -189,31 +265,61 @@ class _CallLogsTabState extends ConsumerState<CallLogsTab> {
               padding: const EdgeInsets.only(right: 20),
               child: const Icon(Icons.delete, color: Colors.white),
             ),
-            onDismissed: (_) => _deleteLog(log['_id']),
+            confirmDismiss: (_) => showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: Text(count > 1
+                    ? "Delete $count Call Logs?"
+                    : "Delete Call Log?"),
+                content: Text(count > 1
+                    ? "Remove these $count consecutive calls from your history?"
+                    : "Remove this call from your history?"),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text("Cancel"),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text("Delete",
+                        style: TextStyle(
+                            color: Colors.red, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ),
+            onDismissed: (_) => _deleteLogs(group['logs'] as List<dynamic>),
             child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               onTap: () => _openLogDetails(log),
-              // ✅ FIX: Added long-press feature to trigger the delete popup
               onLongPress: () {
                 showDialog(
                   context: context,
                   builder: (ctx) => AlertDialog(
-                    title: const Text("Delete Call Log"),
-                    content: const Text("Are you sure you want to remove this call from your history?"),
+                    title: Text(count > 1
+                        ? "Delete $count Call Logs"
+                        : "Delete Call Log"),
+                    content: Text(count > 1
+                        ? "Are you sure you want to remove these $count consecutive calls from your history?"
+                        : "Are you sure you want to remove this call from your history?"),
                     actions: [
                       TextButton(
-                        onPressed: () => Navigator.pop(ctx), 
-                        child: const Text("Cancel")
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text("Cancel"),
                       ),
                       TextButton(
                         onPressed: () {
                           Navigator.pop(ctx);
-                          _deleteLog(log['_id']);
+                          _deleteLogs(group['logs'] as List<dynamic>);
                         },
-                        child: const Text("Delete", style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                        child: const Text("Delete",
+                            style: TextStyle(
+                                color: Colors.red,
+                                fontWeight: FontWeight.bold)),
                       ),
                     ],
-                  )
+                  ),
                 );
               },
               leading: _buildAvatar(log['remotePic'], log['remoteName']),
@@ -224,7 +330,7 @@ class _CallLogsTabState extends ConsumerState<CallLogsTab> {
                       log['remoteName'] ?? "Unknown",
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.lato(
+                      style: AppFonts.text(
                         fontWeight: FontWeight.bold,
                         fontSize: 16,
                         color: type == 'missed' ? Colors.red : Theme.of(context).textTheme.bodyLarge?.color
@@ -255,32 +361,39 @@ class _CallLogsTabState extends ConsumerState<CallLogsTab> {
                     _formatDate(log['createdAt']), 
                     style: const TextStyle(fontSize: 12, color: Colors.grey)
                   ),
-                  if (log['duration'] != null && log['duration'] > 0)
+                  if (type != 'missed' &&
+                      log['status'] != 'declined' &&
+                      log['duration'] is num &&
+                      (log['duration'] as num) > 0)
                     Text(
-                      " • ${_formatDuration(log['duration'])}", 
-                      style: const TextStyle(fontSize: 12, color: Colors.grey)
+                      " • ${_formatDuration(log['duration'])}",
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
                     ),
                 ],
               ),
               trailing: IconButton(
-                icon: Icon(callType == 'video' ? Icons.videocam : Icons.call, color: Colors.green),
+                icon: Icon(callType == 'video' ? Icons.videocam : Icons.call,
+                    color: Colors.green),
                 onPressed: () {
+                  final remoteId = log['remoteId']?.toString();
+                  if (remoteId == null || remoteId.isEmpty) return;
+
                   final userProfile = ref.read(profileProvider).userProfile;
-                  final currentUserName = userProfile?['fullName'] ?? "Alumni User";
+                  final currentUserName =
+                      userProfile?['fullName'] ?? "Alumni User";
                   final currentUserAvatar = userProfile?['profilePicture'];
 
-                  Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
-                    builder: (_) => CallScreen(
-                      remoteName: log['remoteName'] ?? "Unknown",
-                      remoteId: log['remoteId'],                  
-                      remoteAvatar: log['remotePic'],
-                      channelName: "call_${DateTime.now().millisecondsSinceEpoch}",
-                      isIncoming: false,
-                      isVideoCall: callType == 'video', 
-                      currentUserName: currentUserName,           
-                      currentUserAvatar: currentUserAvatar,       
-                    )
-                  ));
+                  context.push('/call', extra: {
+                    'isGroupCall': false,
+                    'isVideoCall': callType == 'video',
+                    'remoteName': log['remoteName'] ?? "Unknown",
+                    'remoteId': remoteId,
+                    'remoteAvatar': log['remotePic'],
+                    'channelName': generateCallChannelName(),
+                    'isIncoming': false,
+                    'currentUserName': currentUserName,
+                    'currentUserAvatar': currentUserAvatar,
+                  });
                 },
               ),
             ),
@@ -321,11 +434,13 @@ class _CallLogsTabState extends ConsumerState<CallLogsTab> {
   }
 
   Widget _buildFallbackAvatar(String? name) {
+    final trimmed = (name ?? '').trim();
+    final initial = trimmed.isNotEmpty ? trimmed[0].toUpperCase() : '?';
     return CircleAvatar(
       radius: 24,
       backgroundColor: Colors.grey[200],
       child: Text(
-        (name ?? "?").substring(0, 1).toUpperCase(),
+        initial,
         style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey[600]),
       ),
     );
@@ -363,10 +478,13 @@ class _CallLogsTabState extends ConsumerState<CallLogsTab> {
     try {
       final date = DateTime.parse(iso).toLocal();
       final now = DateTime.now();
-      
-      if (now.difference(date).inDays == 0 && now.day == date.day) {
+      final todayStart = DateTime(now.year, now.month, now.day);
+      final dateStart = DateTime(date.year, date.month, date.day);
+      final dayDiff = todayStart.difference(dateStart).inDays;
+
+      if (dayDiff == 0) {
         return DateFormat('h:mm a').format(date);
-      } else if (now.difference(date).inDays == 1) {
+      } else if (dayDiff == 1) {
         return "Yesterday";
       }
       return DateFormat('MMM d').format(date);

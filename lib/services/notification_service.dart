@@ -4,84 +4,159 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http; 
 import 'package:flutter_dotenv/flutter_dotenv.dart'; 
 import 'dart:typed_data'; 
-
 import '../config.dart';
-import '../router.dart'; 
+import '../config/storage_config.dart';
+import '../router.dart';
+import '../services/api_client.dart';
+import '../services/auth_service.dart';
+import '../services/call_service.dart';
 import '../services/socket_service.dart';
 
-@pragma('vm:entry-point')
-void notificationTapBackground(NotificationResponse response) async {
-  WidgetsFlutterBinding.ensureInitialized();
-  final FlutterLocalNotificationsPlugin localNotifications = FlutterLocalNotificationsPlugin();
-  
+Future<String?> _refreshBackgroundAuthToken(String baseUrl) async {
   try {
-    const AndroidInitializationSettings androidSettings = AndroidInitializationSettings('ic_notification');
-    await localNotifications.initialize(const InitializationSettings(android: androidSettings));
-    
-    if (response.id != null) {
-      await localNotifications.cancel(response.id!);
+    final refreshToken = await StorageConfig.storage.read(key: 'refresh_token');
+    if (refreshToken == null || refreshToken.isEmpty) return null;
+
+    final res = await http
+        .post(
+          Uri.parse('$baseUrl/api/auth/refresh'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'refreshToken': refreshToken}),
+        )
+        .timeout(const Duration(seconds: 12));
+
+    if (res.statusCode == 200) {
+      final body = jsonDecode(res.body);
+      final newToken = body['token']?.toString();
+      final newRefresh = body['refreshToken']?.toString();
+      if (newToken != null && newToken.isNotEmpty) {
+        await StorageConfig.storage.write(key: 'auth_token', value: newToken);
+        if (newRefresh != null && newRefresh.isNotEmpty) {
+          await StorageConfig.storage
+              .write(key: 'refresh_token', value: newRefresh);
+        }
+        return newToken;
+      }
     }
   } catch (e) {
-    debugPrint("Failed to kill notification spinner early: $e");
+    debugPrint("Background token refresh failed: $e");
+  }
+  return null;
+}
+
+@pragma('vm:entry-point')
+Future<void> notificationTapBackground(NotificationResponse response) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final FlutterLocalNotificationsPlugin localNotifications =
+      FlutterLocalNotificationsPlugin();
+
+  try {
+    const AndroidInitializationSettings androidSettings =
+        AndroidInitializationSettings('ic_notification');
+    await localNotifications
+        .initialize(const InitializationSettings(android: androidSettings));
+  } catch (e) {
+    debugPrint("Background notification plugin init error: $e");
   }
 
   if (response.payload == null) return;
-  
+
   try {
     final data = jsonDecode(response.payload!);
     final prefs = await SharedPreferences.getInstance();
-    
-    String? token = prefs.getString('bg_auth_token');
-    if (token == null) {
-      const storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
-      token = await storage.read(key: 'auth_token');
-    }
+    await prefs.reload();
+
+    String? token = await StorageConfig.storage.read(key: 'auth_token');
+    token ??= prefs.getString('bg_auth_token');
 
     String? baseUrl = prefs.getString('bg_api_url');
     if (baseUrl == null || baseUrl.isEmpty) {
-      await dotenv.load(fileName: "env.txt");
+      if (!dotenv.isInitialized) {
+        await dotenv.load(fileName: "env.txt");
+      }
       baseUrl = AppConfig.baseUrl;
     }
+    baseUrl = baseUrl.replaceAll(RegExp(r'/+$'), '');
 
-    if (token == null) return;
+    if (token == null || token.isEmpty) {
+      token = await _refreshBackgroundAuthToken(baseUrl);
+    }
+    if (token == null || token.isEmpty) return;
+
+    Future<http.Response> sendWithRefresh(
+      Future<http.Response> Function(String activeToken) requestFn,
+    ) async {
+      var res = await requestFn(token!);
+      if (res.statusCode == 401) {
+        final refreshed = await _refreshBackgroundAuthToken(baseUrl!);
+        if (refreshed != null && refreshed.isNotEmpty) {
+          token = refreshed;
+          res = await requestFn(refreshed);
+        }
+      }
+      return res;
+    }
 
     if (response.actionId == 'REPLY_ACTION') {
-      final String? replyText = response.input;
-      final String? conversationId = data['conversationId'];
-      final String? receiverId = data['senderId'];
+      final String? replyText = response.input?.trim();
+      final String? conversationId = data['conversationId']?.toString();
+      final String? receiverId = data['senderId']?.toString();
 
-      if (conversationId != null && replyText != null && replyText.isNotEmpty) {
-        await http.post(
-          Uri.parse('$baseUrl/api/chat/reply'),
-          headers: {
-            'Content-Type': 'application/json',
-            'auth-token': token,
-          },
-          body: jsonEncode({
-            'conversationId': conversationId,
-            'receiverId': receiverId,
-            'message': replyText,
-          }),
-        ).timeout(const Duration(seconds: 15));
+      if (conversationId != null &&
+          replyText != null &&
+          replyText.isNotEmpty) {
+        final res = await sendWithRefresh(
+          (activeToken) => http
+              .post(
+                Uri.parse('$baseUrl/api/chat/reply'),
+                headers: {
+                  'Content-Type': 'application/json',
+                  'auth-token': activeToken,
+                  'Authorization': 'Bearer $activeToken',
+                },
+                body: jsonEncode({
+                  'conversationId': conversationId,
+                  'receiverId': receiverId,
+                  'message': replyText,
+                }),
+              )
+              .timeout(const Duration(seconds: 15)),
+        );
+
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          if (response.id != null) {
+            await localNotifications.cancel(response.id!);
+          }
+        }
       }
-    } 
-    else if (response.actionId == 'MARK_READ_ACTION') {
-      final String? conversationId = data['conversationId'];
+    } else if (response.actionId == 'MARK_READ_ACTION') {
+      final String? conversationId = data['conversationId']?.toString();
       if (conversationId != null) {
-        await http.put(
-          Uri.parse('$baseUrl/api/chat/read/$conversationId'),
-          headers: {'auth-token': token},
-        ).timeout(const Duration(seconds: 15));
+        final res = await sendWithRefresh(
+          (activeToken) => http
+              .put(
+                Uri.parse('$baseUrl/api/chat/read/$conversationId'),
+                headers: {
+                  'auth-token': activeToken,
+                  'Authorization': 'Bearer $activeToken',
+                },
+              )
+              .timeout(const Duration(seconds: 15)),
+        );
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          if (response.id != null) {
+            await localNotifications.cancel(response.id!);
+          }
+        }
       }
     }
   } catch (e) {
     debugPrint("Background Action Error: $e");
-  } 
+  }
 }
 
 class NotificationService {
@@ -89,18 +164,27 @@ class NotificationService {
   factory NotificationService() => _instance;
   NotificationService._internal();
 
-  final FirebaseMessaging _firebaseMessaging = FirebaseMessaging.instance;
+  FirebaseMessaging get _firebaseMessaging => FirebaseMessaging.instance;
   final FlutterLocalNotificationsPlugin _localNotifications = FlutterLocalNotificationsPlugin();
-  
-  final _storage = const FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-  );
 
   bool _isInitialized = false;
+  Future<void>? _initInFlight;
+  Future<void>? _syncTokenInFlight;
+  bool? _messagingSupportedCache;
 
   Future<void> init() async {
     if (_isInitialized) return;
-    _isInitialized = true;
+    _initInFlight ??= _performInit().whenComplete(() => _initInFlight = null);
+    await _initInFlight;
+  }
+
+  Future<void> _performInit() async {
+    if (_isInitialized) return;
+
+    if (kIsWeb && !await _isMessagingSupported()) {
+      debugPrint("⚠️ Skipping FCM Web init: Push APIs unavailable in this browser context.");
+      return;
+    }
 
     if (!kIsWeb) {
       await _firebaseMessaging.setForegroundNotificationPresentationOptions(
@@ -115,8 +199,12 @@ class NotificationService {
 
       await _localNotifications.initialize(
         initSettings,
-        onDidReceiveNotificationResponse: (NotificationResponse response) {
-          if (response.payload != null && response.actionId == null) {
+        onDidReceiveNotificationResponse: (NotificationResponse response) async {
+          if (response.actionId != null && response.actionId!.isNotEmpty) {
+            await _handleForegroundNotificationAction(response);
+            return;
+          }
+          if (response.payload != null) {
             try {
               final data = jsonDecode(response.payload!);
               handleNavigation(data);
@@ -153,34 +241,75 @@ class NotificationService {
       }
     }
 
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
-      if (message.data['type'] == 'call_offer' || 
-          message.data['type'] == 'video_call' || 
-          message.data['type'] == 'incoming_call') {
-        return; 
-      }
+    try {
+      FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
+        const suppressedForegroundTypes = [
+          'call_offer',
+          'video_call',
+          'incoming_call',
+          'call_ended',
+          'call_rejected',
+          'silent_sync',
+          'login_sync',
+          'sync',
+          'heartbeat',
+        ];
+        if (suppressedForegroundTypes.contains(message.data['type'])) {
+          return;
+        }
 
-      if (message.notification != null || message.data.isNotEmpty) {
-        if (!kIsWeb) {
-          _showLocalNotification(message);
+        if (message.notification != null || message.data.isNotEmpty) {
+          // iOS natively presents foreground `notification` pushes via setForegroundNotificationPresentationOptions
+          final bool handledByIosNative = !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.iOS &&
+              message.notification != null;
+          if (!kIsWeb && !handledByIosNative) {
+            _showLocalNotification(message);
+          }
+        }
+      });
+
+      _firebaseMessaging.onTokenRefresh.listen((newToken) {
+        syncToken(tokenOverride: newToken, retry: true);
+      });
+
+      _isInitialized = true;
+      syncToken(retry: true);
+    } catch (e) {
+      debugPrint("⚠️ FCM listener setup skipped: $e");
+    }
+  }
+
+  Future<void> _handleForegroundNotificationAction(
+      NotificationResponse response) async {
+    if (response.payload == null) return;
+    try {
+      final decoded = jsonDecode(response.payload!);
+      if (decoded is! Map) return;
+      final data = Map<String, dynamic>.from(decoded);
+      final String? conversationId = data['conversationId']?.toString();
+      if (conversationId == null || conversationId.isEmpty) return;
+
+      if (response.actionId == 'REPLY_ACTION') {
+        final String? replyText = response.input?.trim();
+        if (replyText == null || replyText.isEmpty) return;
+        await ApiClient().post('/api/chat/reply', {
+          'conversationId': conversationId,
+          'receiverId': data['senderId']?.toString(),
+          'message': replyText,
+        });
+        if (response.id != null) {
+          await _localNotifications.cancel(response.id!);
+        }
+      } else if (response.actionId == 'MARK_READ_ACTION') {
+        await ApiClient().put('/api/chat/read/$conversationId', {});
+        if (response.id != null) {
+          await _localNotifications.cancel(response.id!);
         }
       }
-    });
-
-    FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-      handleNavigation(message.data);
-    });
-
-    RemoteMessage? initialMessage = await _firebaseMessaging.getInitialMessage();
-    if (initialMessage != null) {
-      handleNavigation(initialMessage.data);
+    } catch (e) {
+      debugPrint("Foreground Notification Action Error: $e");
     }
-
-    _firebaseMessaging.onTokenRefresh.listen((newToken) {
-      syncToken(tokenOverride: newToken, retry: true);
-    });
-
-    syncToken(retry: true);
   }
 
   Future<void> handleNavigation(Map<String, dynamic> data) async {
@@ -193,63 +322,90 @@ class NotificationService {
     final String? type = data['type'];
     final String? id = data['id'] ?? data['eventId'] ?? data['_id'];
 
-    String? token = await _storage.read(key: 'auth_token');
-    if (token == null) {
-      final prefs = await SharedPreferences.getInstance();
-      token = prefs.getString('auth_token');
+    if (appRouter.routerDelegate.currentConfiguration.uri.path == '/update') {
+      return;
     }
 
-    if (token == null) {
-      appRouter.go('/login', extra: data); 
+    final bool hasValidSession = await AuthService().isSessionValid();
+    if (!hasValidSession) {
+      appRouter.go('/login', extra: data);
       return;
     }
 
     if (type == 'call_offer' || type == 'video_call' || type == 'incoming_call') {
-      SocketService().initSocket(); 
-      bool isVideo = data['isVideoCall'].toString().toLowerCase() == 'true' || type == 'video_call';
-      bool isGroup = data['isGroupCall'].toString().toLowerCase() == 'true';
+      final String incomingChannel =
+          data['channelName']?.toString().trim() ?? '';
+      if (!incomingChannel.startsWith('call_')) {
+        debugPrint("⚠️ Ignoring call deep-link without valid channelName.");
+        return;
+      }
 
-      final String currentRoute = appRouter.routerDelegate.currentConfiguration.uri.toString();
-      if (currentRoute.contains('/call')) return;
+      final String currentRoute =
+          appRouter.routerDelegate.currentConfiguration.uri.toString();
+      if (currentRoute.contains('/call') ||
+          CallService().hasOngoingOrRingingCall) {
+        return;
+      }
+
+      SocketService().initSocket();
+      final bool isVideo =
+          data['isVideoCall'].toString().toLowerCase() == 'true' ||
+              type == 'video_call';
+      final bool isGroup =
+          data['isGroupCall'].toString().toLowerCase() == 'true';
+
+      final userMap = await AuthService().getCachedUser();
+      final currentUserName = userMap?['fullName'] ?? "Alumni User";
+      final currentUserAvatar = userMap?['profilePicture'];
 
       appRouter.push('/call', extra: {
         'remoteName': data['callerName'] ?? "Unknown Caller",
         'remoteId': data['callerId'],
-        'remoteAvatar': data['callerAvatar'] ?? data['callerPic'], 
-        'isIncoming': true, 
+        'remoteAvatar': data['callerAvatar'] ?? data['callerPic'],
+        'isIncoming': true,
+        'autoAccept': data['autoAccept'] == true,
         'isVideoCall': isVideo,
         'isGroupCall': isGroup,
-        'channelName': data['channelName'] ?? "call_${DateTime.now().millisecondsSinceEpoch}",
+        'groupId': data['groupId']?.toString(),
+        'channelName': incomingChannel,
+        'currentUserName': currentUserName,
+        'currentUserAvatar': currentUserAvatar,
       });
       return;
     }
 
-    if (type == 'chat_message') {
+    if (type == 'chat_message' || route == 'group_chat') {
       final conversationId = data['conversationId'];
       final senderId = data['senderId'];
-      final isGroup = data['isGroup'].toString().toLowerCase() == 'true';
-      final groupId = data['groupId'];
-      
-      String displayName = isGroup 
-          ? (data['groupName'] ?? "Group Chat") 
-          : (data['senderName'] ?? "Alumni Member");
-          
-      // ✅ FIX: Safe fallback chain. If 'senderProfilePic' isn't in the payload, try the standard keys.
-      final senderProfilePic = data['senderProfilePic'] ?? data['profilePicture'] ?? data['image'];
+      final isGroup = route == 'group_chat' ||
+          data['isGroup'].toString().toLowerCase() == 'true';
+      final groupId = data['groupId'] ?? (isGroup ? id : null);
 
-      if (conversationId != null) {
+      String displayName = isGroup
+          ? (data['groupName'] ?? "Group Chat")
+          : (data['senderName'] ?? "Alumni Member");
+
+      final senderProfilePic =
+          data['senderProfilePic'] ?? data['profilePicture'] ?? data['image'];
+
+      if (conversationId != null || (isGroup && groupId != null)) {
         SocketService().initSocket();
-        
+
         appRouter.push('/chat_detail', extra: {
           'conversationId': conversationId,
-          'receiverId': senderId,
+          'receiverId': isGroup ? (groupId ?? senderId ?? '') : (senderId ?? ''),
           'receiverName': displayName,
           'receiverProfilePic': senderProfilePic,
           'isGroup': isGroup,
           'groupId': groupId,
-          'isOnline': false, 
+          'isOnline': false,
         });
       }
+      return;
+    }
+
+    if (type == 'post_like' || type == 'post_comment') {
+      appRouter.go('/updates');
       return;
     }
 
@@ -277,8 +433,11 @@ class NotificationService {
       return;
     }
 
-    if (route == 'polls' || type == 'poll') {
-      appRouter.push('/polls');
+    if (route == 'group_info' && id != null && id.toString().isNotEmpty) {
+      appRouter.push('/group_info', extra: {
+        'groupId': id.toString(),
+        'groupName': data['groupName']?.toString() ?? 'Group',
+      });
       return;
     }
 
@@ -293,8 +452,11 @@ class NotificationService {
 
   Future<Uint8List?> _downloadImageBytes(String url) async {
     try {
-      final response = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 5));
-      if (response.statusCode == 200) {
+      final response = await http
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200 &&
+          response.bodyBytes.length <= 2 * 1024 * 1024) {
         return response.bodyBytes;
       }
     } catch (e) {
@@ -321,29 +483,26 @@ class NotificationService {
       if (imageBytes != null) {
         largeIcon = ByteArrayAndroidBitmap(imageBytes);
 
-        if (message.data['type'] == 'event' || message.data['type'] == 'programme') {
+        if (message.data['type'] == 'event' ||
+            message.data['type'] == 'programme') {
           styleInfo = BigPictureStyleInformation(
             ByteArrayAndroidBitmap(imageBytes),
             largeIcon: ByteArrayAndroidBitmap(imageBytes),
             contentTitle: originalTitle,
             summaryText: body,
-            htmlFormatContentTitle: true,
-            htmlFormatSummaryText: true,
+            htmlFormatContentTitle: false,
+            htmlFormatSummaryText: false,
           );
         }
       }
     }
 
-    // ✅ FIX 2: Apply BigTextStyle globally if a picture template isn't set.
-    // This forces Android to cleanly render `largeIcon` on the far right edge of the notification for ALL non-event messages!
-    if (styleInfo == null) {
-       styleInfo = BigTextStyleInformation(
-         body,
-         contentTitle: originalTitle,
-         htmlFormatContentTitle: true,
-         htmlFormatBigText: true,
-       );
-    }
+    styleInfo ??= BigTextStyleInformation(
+        body,
+        contentTitle: originalTitle,
+        htmlFormatContentTitle: false,
+        htmlFormatBigText: false,
+      );
 
     List<AndroidNotificationAction> actions = [];
     if (message.data['type'] == 'chat_message') {
@@ -382,48 +541,115 @@ class NotificationService {
       playSound: true, 
     );
 
+    final dynamic idSeed =
+        message.messageId ?? message.data['messageId'] ?? message.hashCode;
+    final int safeNotifId = (idSeed.hashCode & 0x7fffffff) == 0
+        ? 1
+        : (idSeed.hashCode & 0x7fffffff);
+
     await _localNotifications.show(
-      message.hashCode.abs(), 
+      safeNotifId,
       originalTitle,
       body,
-      NotificationDetails(android: androidDetails),
+      NotificationDetails(
+        android: androidDetails,
+        iOS: const DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
+      ),
       payload: jsonEncode(message.data),
     );
   }
 
-  Future<AuthorizationStatus> getAuthorizationStatus() async {
-    return (await _firebaseMessaging.getNotificationSettings()).authorizationStatus;
-  }
-
-  Future<void> requestPermission() async {
-    final settings = await _firebaseMessaging.requestPermission(
-      alert: true, badge: true, sound: true, provisional: false,
-    );
-    if (settings.authorizationStatus == AuthorizationStatus.authorized) {
-      syncToken(retry: false);
+  Future<bool> _isMessagingSupported() async {
+    if (!kIsWeb) return true;
+    if (_messagingSupportedCache != null) return _messagingSupportedCache!;
+    try {
+      _messagingSupportedCache = await _firebaseMessaging.isSupported();
+      return _messagingSupportedCache!;
+    } catch (e) {
+      debugPrint("⚠️ Web Push unavailable in this browser context: $e");
+      _messagingSupportedCache = false;
+      return false;
     }
   }
 
-  Future<void> syncToken({String? tokenOverride, bool retry = false}) async {
+  Future<AuthorizationStatus> getAuthorizationStatus() async {
+    if (!await _isMessagingSupported()) {
+      return AuthorizationStatus.notDetermined;
+    }
     try {
-      String? fcmToken = tokenOverride ?? (kIsWeb 
-          ? await _firebaseMessaging.getToken(vapidKey: dotenv.env['FIREBASE_VAPID_KEY']) 
-          : await _firebaseMessaging.getToken());
+      return (await _firebaseMessaging.getNotificationSettings())
+          .authorizationStatus;
+    } catch (e) {
+      debugPrint("⚠️ getAuthorizationStatus skipped: $e");
+      return AuthorizationStatus.notDetermined;
+    }
+  }
 
-      if (fcmToken == null) return;
+  Future<void> requestPermission() async {
+    if (!await _isMessagingSupported()) return;
+    try {
+      final settings = await _firebaseMessaging.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+        provisional: false,
+      );
+      if (settings.authorizationStatus == AuthorizationStatus.authorized) {
+        syncToken(retry: false);
+      }
+    } catch (e) {
+      debugPrint("⚠️ requestPermission skipped: $e");
+    }
+  }
 
-      String? authToken = await _storage.read(key: 'auth_token');
-      if (authToken == null) {
-        final prefs = await SharedPreferences.getInstance();
-        authToken = prefs.getString('auth_token');
+  Future<void> syncToken({String? tokenOverride, bool retry = false}) {
+    if (_syncTokenInFlight != null && tokenOverride == null) {
+      return _syncTokenInFlight!;
+    }
+    _syncTokenInFlight =
+        _performSyncToken(tokenOverride: tokenOverride, retry: retry)
+            .whenComplete(() => _syncTokenInFlight = null);
+    return _syncTokenInFlight!;
+  }
+
+  Future<void> _performSyncToken({String? tokenOverride, bool retry = false}) async {
+    try {
+      if (tokenOverride == null && !await _isMessagingSupported()) return;
+      String? fcmToken = tokenOverride;
+      if (fcmToken == null) {
+        if (kIsWeb) {
+          final String? vapidKey = dotenv.env['FIREBASE_VAPID_KEY'];
+          if (vapidKey == null || vapidKey.isEmpty) return;
+          fcmToken = await _firebaseMessaging.getToken(vapidKey: vapidKey);
+        } else {
+          fcmToken = await _firebaseMessaging.getToken();
+        }
       }
 
-      if (authToken != null) {
-        await http.post(
-          Uri.parse('${AppConfig.baseUrl}/api/notifications/save-token'),
-          headers: {'Content-Type': 'application/json', 'auth-token': authToken},
-          body: jsonEncode({"fcmToken": fcmToken}),
-        ).timeout(const Duration(seconds: 10));
+      if (fcmToken == null || fcmToken.trim().isEmpty) return;
+
+      final String? authToken = await AuthService().getToken();
+      if (authToken == null || authToken.isEmpty) return;
+
+      final int maxAttempts = retry ? 2 : 1;
+      for (int attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          await ApiClient().post(
+            '/api/notifications/save-token',
+            {'fcmToken': fcmToken.trim()},
+          );
+          return;
+        } catch (e) {
+          if (attempt < maxAttempts - 1) {
+            await Future.delayed(const Duration(seconds: 2));
+          } else {
+            debugPrint("Sync Error: $e");
+          }
+        }
       }
     } catch (e) {
       debugPrint("Sync Error: $e");

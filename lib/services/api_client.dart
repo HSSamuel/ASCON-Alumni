@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:shared_preferences/shared_preferences.dart'; // ✅ ADDED
+import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import '../config/storage_config.dart';
+
+typedef JsonMap = Map<String, dynamic>;
+typedef HeaderMap = Map<String, String>;
 
 class ApiException implements Exception {
   final String message;
@@ -22,139 +25,239 @@ class ApiClient {
   factory ApiClient() => _instance;
   ApiClient._internal();
 
+  final http.Client _client = http.Client();
   final _secureStorage = StorageConfig.storage;
   String? _memoryToken;
+  int _authEpoch = 0;
+  int _logoutEpoch = 0;
+  Future<String?>? _refreshInFlight;
 
   Future<String?> Function()? onTokenRefresh;
 
   void setAuthToken(String token) {
+    _authEpoch++;
     _memoryToken = token;
   }
 
   void clearAuthToken() {
+    _authEpoch++;
+    _logoutEpoch++;
     _memoryToken = null;
   }
 
-  Future<Map<String, String>> _getSecureHeaders() async {
-    // ✅ FIX: Implement robust fallback to prevent cold-start Login Screen kicks
-    String? token = _memoryToken ?? await _secureStorage.read(key: 'auth_token');
-    
+  Uri _buildUri(String endpoint) {
+    final base = AppConfig.baseUrl.endsWith('/')
+        ? AppConfig.baseUrl.substring(0, AppConfig.baseUrl.length - 1)
+        : AppConfig.baseUrl;
+    final path = endpoint.startsWith('/') ? endpoint : '/$endpoint';
+    return Uri.parse('$base$path');
+  }
+
+  Future<HeaderMap> _getSecureHeaders({bool includeJsonContentType = true}) async {
+    final int readEpoch = _authEpoch;
+    String? token = _memoryToken;
     if (token == null) {
-      final prefs = await SharedPreferences.getInstance();
-      token = prefs.getString('auth_token');
+      try {
+        token = await _secureStorage.read(key: 'auth_token');
+      } catch (e) {
+        debugPrint("⚠️ Secure storage read failed: $e");
+      }
     }
 
-    if (token != null) {
+    // One-time migration for legacy SharedPreferences tokens, then wipe plaintext copy
+    if (token == null) {
+      final prefs = await SharedPreferences.getInstance();
+      final legacyToken = prefs.getString('auth_token');
+      if (legacyToken != null && legacyToken.isNotEmpty) {
+        token = legacyToken;
+        try {
+          await _secureStorage.write(key: 'auth_token', value: legacyToken);
+          await prefs.remove('auth_token');
+        } catch (e) {
+          debugPrint("⚠️ Secure storage migration write failed: $e");
+        }
+      }
+    }
+
+    if (token != null && token.isNotEmpty && readEpoch == _authEpoch) {
       _memoryToken = token;
     }
 
     return {
-      'Content-Type': 'application/json',
-      if (token != null) 'auth-token': token, 
+      if (includeJsonContentType) 'Content-Type': 'application/json',
+      if (token != null && token.isNotEmpty) 'auth-token': token,
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
     };
   }
 
-  Future<Map<String, dynamic>> post(String endpoint, Map<String, dynamic> body, {bool requiresAuth = true}) async {
-    final response = await _request(() async {
-      final headers = requiresAuth 
-          ? await _getSecureHeaders() 
-          : {'Content-Type': 'application/json'}; 
-          
-      return http.post(
-        Uri.parse('${AppConfig.baseUrl}$endpoint'),
+  Future<JsonMap> post(String endpoint, JsonMap body,
+      {bool requiresAuth = true}) async {
+    return _request(
+      (headers) => _client.post(
+        _buildUri(endpoint),
         headers: headers,
         body: jsonEncode(body),
-      );
-    });
-    return response as Map<String, dynamic>; 
+      ),
+      requiresAuth: requiresAuth,
+    );
   }
 
-  Future<Map<String, dynamic>> put(String endpoint, Map<String, dynamic> body, {bool requiresAuth = true}) async {
-    final response = await _request(() async {
-      final headers = requiresAuth 
-          ? await _getSecureHeaders() 
-          : {'Content-Type': 'application/json'};
-          
-      return http.put(
-        Uri.parse('${AppConfig.baseUrl}$endpoint'),
+  Future<JsonMap> put(String endpoint, JsonMap body,
+      {bool requiresAuth = true}) async {
+    return _request(
+      (headers) => _client.put(
+        _buildUri(endpoint),
         headers: headers,
         body: jsonEncode(body),
-      );
-    });
-    return response as Map<String, dynamic>;
+      ),
+      requiresAuth: requiresAuth,
+    );
   }
 
-  Future<dynamic> get(String endpoint, {bool requiresAuth = true}) async {
-    return _request(() async {
-      final headers = requiresAuth 
-          ? await _getSecureHeaders() 
-          : {'Content-Type': 'application/json'};
-          
-      return http.get(
-        Uri.parse('${AppConfig.baseUrl}$endpoint'),
+  Future<JsonMap> get(String endpoint, {bool requiresAuth = true}) async {
+    return _request(
+      (headers) => _client.get(
+        _buildUri(endpoint),
         headers: headers,
-      );
-    });
+      ),
+      requiresAuth: requiresAuth,
+    );
   }
 
-  Future<dynamic> delete(String endpoint, {bool requiresAuth = true}) async {
-    return _request(() async {
-      final headers = requiresAuth 
-          ? await _getSecureHeaders() 
-          : {'Content-Type': 'application/json'};
-          
-      return http.delete(
-        Uri.parse('${AppConfig.baseUrl}$endpoint'),
+  Future<JsonMap> delete(
+    String endpoint, {
+    JsonMap? body,
+    bool requiresAuth = true,
+  }) async {
+    return _request(
+      (headers) => _client.delete(
+        _buildUri(endpoint),
         headers: headers,
-      );
-    });
+        body: body != null ? jsonEncode(body) : null,
+      ),
+      requiresAuth: requiresAuth,
+    );
   }
 
-  Future<dynamic> _request(Future<http.Response> Function() req) async {
+  /// Sends a multipart form-data request with automatic 401 token refresh and retry.
+  /// Pass [buildFiles] as a factory so fresh file streams are created if a retry occurs.
+  Future<JsonMap> multipart(
+    String method,
+    String endpoint, {
+    Map<String, String> fields = const {},
+    Future<List<http.MultipartFile>> Function()? buildFiles,
+    bool requiresAuth = true,
+  }) async {
+    return _request(
+      (headers) async {
+        final request = http.MultipartRequest(method, _buildUri(endpoint));
+        request.headers.addAll(headers);
+        request.fields.addAll(fields);
+        if (buildFiles != null) {
+          final files = await buildFiles();
+          request.files.addAll(files);
+        }
+        final streamed = await _client.send(request).timeout(AppConfig.apiTimeout);
+        return http.Response.fromStream(streamed).timeout(AppConfig.apiTimeout);
+      },
+      requiresAuth: requiresAuth,
+      includeJsonContentType: false,
+    );
+  }
+
+  Future<JsonMap> _request(
+    Future<http.Response> Function(HeaderMap headers) req, {
+    bool requiresAuth = true,
+    bool includeJsonContentType = true,
+  }) async {
     try {
-      var response = await req().timeout(AppConfig.apiTimeout);
+      final int startLogoutEpoch = _logoutEpoch;
+      final HeaderMap initialHeaders = requiresAuth
+          ? await _getSecureHeaders(
+              includeJsonContentType: includeJsonContentType)
+          : {if (includeJsonContentType) 'Content-Type': 'application/json'};
+      final String? usedToken = initialHeaders['auth-token'];
 
-      if (response.statusCode == 401 && onTokenRefresh != null) {
-        print("🔄 401 Detected. Attempting Refresh...");
-        final newToken = await onTokenRefresh!();
+      var response = await req(initialHeaders).timeout(AppConfig.apiTimeout);
 
-        if (newToken != null) {
-          print("✅ Token Refreshed. Retrying Request...");
-          response = await req().timeout(AppConfig.apiTimeout); 
+      if (requiresAuth && response.statusCode == 401 && onTokenRefresh != null) {
+        String? nextToken;
+        // Reuse already-rotated token if another in-flight request refreshed it first
+        if (startLogoutEpoch == _logoutEpoch &&
+            _memoryToken != null &&
+            _memoryToken!.isNotEmpty &&
+            _memoryToken != usedToken) {
+          nextToken = _memoryToken;
+        } else if (startLogoutEpoch == _logoutEpoch) {
+          debugPrint("🔄 401 Detected. Attempting Refresh...");
+          try {
+            _refreshInFlight ??= onTokenRefresh!().whenComplete(() {
+              _refreshInFlight = null;
+            });
+            nextToken = await _refreshInFlight;
+          } catch (refreshErr) {
+            debugPrint("⚠️ Token refresh callback threw: $refreshErr");
+            nextToken = null;
+          }
+        }
+
+        if (startLogoutEpoch == _logoutEpoch &&
+            nextToken != null &&
+            nextToken.isNotEmpty) {
+          if (_memoryToken != nextToken) {
+            setAuthToken(nextToken);
+          }
+          debugPrint("✅ Token Refreshed. Retrying Request...");
+          final retryHeaders = await _getSecureHeaders(
+              includeJsonContentType: includeJsonContentType);
+          response = await req(retryHeaders).timeout(AppConfig.apiTimeout);
         }
       }
 
       return _processResponse(response);
     } on TimeoutException {
-      throw ApiException('Server is taking too long to respond. Please check your connection.', statusCode: 408);
+      throw ApiException(
+        'Server is taking too long to respond. Please check your connection.',
+        statusCode: 408,
+      );
     } on SocketException {
-      throw ApiException('No internet connection. Please try again later.', statusCode: 0);
+      throw ApiException(
+        'No internet connection. Please try again later.',
+        statusCode: 0,
+      );
+    } on http.ClientException {
+      throw ApiException(
+        'Unable to reach the server. Please check your internet connection.',
+        statusCode: 0,
+      );
     } on ApiException {
-      rethrow; 
+      rethrow;
     } catch (e) {
       throw ApiException('Connection error: $e');
     }
   }
 
-  dynamic _processResponse(http.Response response) {
+  Map<String, dynamic> _processResponse(http.Response response) {
     dynamic body;
     try {
-      body = jsonDecode(response.body);
-    } catch (e) {
-      body = {}; 
+      body = response.body.isNotEmpty ? jsonDecode(response.body) : {};
+    } catch (_) {
+      body = {};
     }
-    
+
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return {
         'success': true,
         'statusCode': response.statusCode,
-        'data': body
+        'data': body,
       };
     } else {
-      final errorMessage = (body is Map && body['message'] != null) 
-          ? body['message'] 
-          : 'Request failed with status ${response.statusCode}';
-      
+      final errorMessage = (body is Map && body['message'] != null)
+          ? body['message'].toString()
+          : (body is Map && body['error'] != null)
+              ? body['error'].toString()
+              : 'Request failed with status ${response.statusCode}';
+
       throw ApiException(errorMessage, statusCode: response.statusCode);
     }
   }

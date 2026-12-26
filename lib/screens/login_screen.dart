@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart'; 
 import 'package:go_router/go_router.dart'; 
@@ -68,90 +67,126 @@ class _LoginScreenState extends State<LoginScreen> {
     return error.replaceAll(RegExp(r'^Exception:\s*'), '');
   }
 
-  void _showBiometricOptInDialog(Map<String, dynamic> user, String email, String password) {
+  void _showBiometricOptInDialog(
+      Map<String, dynamic> user, String email, String password) {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text("Enable Biometric Login?"),
-        content: const Text("Would you like to use FaceID/Fingerprint for faster access next time?"),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              _handleLoginSuccess(user);
-            },
-            child: const Text("SKIP"),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              await _authService.enableBiometrics(email, password); 
-              if (mounted) {
-                Navigator.pop(context);
-                _handleLoginSuccess(user);
-              }
-            },
-            child: const Text("ENABLE"),
-          ),
-        ],
+      barrierDismissible: false,
+      builder: (dialogCtx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text("Enable Biometric Login?"),
+          content: const Text(
+              "Would you like to use FaceID/Fingerprint for faster access next time?"),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setBool('biometric_opt_in_dismissed', true);
+                if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                if (mounted) _handleLoginSuccess(user);
+              },
+              child: const Text("SKIP"),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                await _authService.enableBiometrics(email, password);
+                if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                if (mounted) _handleLoginSuccess(user);
+              },
+              child: const Text("ENABLE"),
+            ),
+          ],
+        ),
       ),
     );
   }
 
   Future<void> _handleBiometricLogin() async {
     bool hasConsent = await _authService.isBiometricEnabled();
+    if (!mounted) return;
     if (!hasConsent) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Please log in with your password once to enable Biometrics.")),
+        const SnackBar(
+            content: Text(
+                "Please log in with your password once to enable Biometrics.")),
       );
       return;
     }
 
     bool authenticated = await _biometricService.authenticate();
-    if (authenticated) {
-      setState(() => _isEmailLoading = true); 
+    if (!mounted || !authenticated) return;
 
+    setState(() => _isEmailLoading = true);
+
+    try {
       final creds = await _authService.getBiometricCredentials();
-      
-      if (creds != null) {
-        final result = await _authService.login(creds['email']!, creds['password']!);
-        if (mounted) setState(() => _isEmailLoading = false);
+      if (!mounted) return;
 
-        if (result['success']) {
-          _handleLoginSuccess(result['data']['user']);
+      if (creds != null) {
+        final result =
+            await _authService.login(creds['email']!, creds['password']!);
+        if (!mounted) return;
+
+        if (result['success'] == true &&
+            result['data'] is Map &&
+            result['data']['user'] is Map) {
+          _handleLoginSuccess(
+            Map<String, dynamic>.from(result['data']['user'] as Map),
+          );
         } else {
-          // ✅ Apply sanitization here
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(_getFriendlyErrorMessage(result['message'])), backgroundColor: Colors.red)
+            SnackBar(
+              content: Text(_getFriendlyErrorMessage(
+                  (result['message'] ?? 'Login failed.').toString())),
+              backgroundColor: Colors.red,
+            ),
           );
         }
       } else {
-        String? validToken = await _authService.getToken();
-        if (mounted) setState(() => _isEmailLoading = false);
+        final String? validToken = await _authService.getToken();
+        if (!mounted) return;
 
         if (validToken != null) {
           final user = await _authService.getCachedUser();
+          if (!mounted) return;
           if (user != null) {
             _handleLoginSuccess(user);
           } else {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text("Profile data missing. Please log in manually."))
+              const SnackBar(
+                  content:
+                      Text("Profile data missing. Please log in manually.")),
             );
           }
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text("Session expired. Please log in manually."))
+            const SnackBar(
+                content: Text("Session expired. Please log in manually.")),
           );
         }
       }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_getFriendlyErrorMessage(e.toString())),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isEmailLoading = false);
     }
   }
 
   Future<void> _handleLoginSuccess(Map<String, dynamic> user) async {
-    _syncNotificationToken();
-
     if (user['id'] != null || user['_id'] != null) {
-      final String userId = user['id'] ?? user['_id'];
-      SocketService().connectUser(userId);
+      final String userId = (user['id'] ?? user['_id']).toString();
+      if (SocketService().socket == null ||
+          !SocketService().socket!.connected) {
+        SocketService().connectUser(userId);
+      }
     }
 
     if (widget.pendingNavigation != null) {
@@ -159,19 +194,10 @@ class _LoginScreenState extends State<LoginScreen> {
       Future.delayed(const Duration(milliseconds: 600), () {
         NotificationService().handleNavigation(widget.pendingNavigation!);
       });
-      return; 
+      return;
     }
 
-    _navigateToHome(); 
-  }
-
-  Future<void> _syncNotificationToken() async {
-    if (kIsWeb) return; 
-    try {
-      await NotificationService().syncToken();
-    } catch (e) {
-      debugPrint("⚠️ Failed to sync token on login: $e");
-    }
+    _navigateToHome();
   }
 
   Future<void> _navigateToHome() async {
@@ -180,8 +206,12 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> loginUser() async {
-    if (_emailController.text.isEmpty || _passwordController.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Please fill in all fields"), backgroundColor: Colors.orange));
+    if (_isEmailLoading) return;
+    if (_emailController.text.trim().isEmpty ||
+        _passwordController.text.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("Please fill in all fields"),
+          backgroundColor: Colors.orange));
       return;
     }
     FocusScope.of(context).unfocus();
@@ -195,25 +225,43 @@ class _LoginScreenState extends State<LoginScreen> {
       
       if (!mounted) return;
 
-      if (result['success']) {
+      if (result['success'] == true &&
+          result['data'] is Map &&
+          result['data']['user'] is Map) {
         setState(() => _isEmailLoading = false);
-        
-        bool alreadyEnabled = await _authService.isBiometricEnabled();
-        bool hardwareAvailable = await _biometricService.isBiometricAvailable;
+        final userMap =
+            Map<String, dynamic>.from(result['data']['user'] as Map);
 
-        if (!alreadyEnabled && hardwareAvailable && mounted) {
-          _showBiometricOptInDialog(result['data']['user'], email, password);
-        } else {
-          _handleLoginSuccess(result['data']['user']);
+        bool shouldPromptBiometrics = false;
+        if (!kIsWeb) {
+          try {
+            final prefs = await SharedPreferences.getInstance();
+            final dismissed =
+                prefs.getBool('biometric_opt_in_dismissed') ?? false;
+            final alreadyEnabled = await _authService.isBiometricEnabled();
+            final hardwareAvailable =
+                await _biometricService.isBiometricAvailable;
+            shouldPromptBiometrics =
+                !dismissed && !alreadyEnabled && hardwareAvailable;
+          } catch (_) {
+            shouldPromptBiometrics = false;
+          }
+        }
+
+        if (shouldPromptBiometrics && mounted) {
+          _showBiometricOptInDialog(userMap, email, password);
+        } else if (mounted) {
+          _handleLoginSuccess(userMap);
         }
       } else {
         setState(() => _isEmailLoading = false);
         // ✅ SANITIZE RETURNED ERRORS FROM THE SERVICE
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(_getFriendlyErrorMessage(result['message'])), 
-            backgroundColor: Colors.red
-          )
+            content: Text(_getFriendlyErrorMessage(
+                (result['message'] ?? 'Login failed.').toString())),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     } catch (e) {
@@ -235,6 +283,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final primaryColor = Theme.of(context).primaryColor;
+    final accentColor = isDark ? Colors.green[300]! : primaryColor;
     final subTextColor = Theme.of(context).textTheme.bodyMedium?.color;
     final bool isAnyLoading = _isEmailLoading; 
 
@@ -258,17 +307,18 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   const SizedBox(height: 16), 
-                  Text('Welcome Back', style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: primaryColor, letterSpacing: -0.5)),
+                  Text('Welcome Back', style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: accentColor, letterSpacing: -0.5)),
                   const SizedBox(height: 4),
                   Text('Sign in to access your alumni network', style: TextStyle(fontSize: 14, color: subTextColor)),
                   const SizedBox(height: 28), 
 
                   TextFormField(
                     controller: _emailController, 
-                    enabled: !isAnyLoading, 
+                    enabled: !isAnyLoading,
+                    keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.next, // Push to the next field
                     decoration: InputDecoration(
-                      labelText: 'Email Address', prefixIcon: Icon(Icons.email_outlined, color: primaryColor, size: 20),
+                      labelText: 'Email Address', prefixIcon: Icon(Icons.email_outlined, color: accentColor, size: 20),
                       filled: true, 
                       fillColor: isDark ? Colors.grey[900] : Colors.grey[100], 
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
@@ -284,7 +334,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       if (!isAnyLoading) loginUser();
                     },
                     decoration: InputDecoration(
-                      labelText: 'Password', prefixIcon: Icon(Icons.lock_outline, color: primaryColor, size: 20),
+                      labelText: 'Password', prefixIcon: Icon(Icons.lock_outline, color: accentColor, size: 20),
                       filled: true, 
                       fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
@@ -292,7 +342,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   
-                  Align(alignment: Alignment.centerRight, child: TextButton(onPressed: isAnyLoading ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ForgotPasswordScreen())), child: Text("Forgot Password?", style: TextStyle(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 13)))),
+                  Align(alignment: Alignment.centerRight, child: TextButton(onPressed: isAnyLoading ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ForgotPasswordScreen())), child: Text("Forgot Password?", style: TextStyle(color: accentColor, fontWeight: FontWeight.bold, fontSize: 13)))),
                   const SizedBox(height: 8),
 
                   Row(
@@ -321,7 +371,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             color: isDark ? Colors.grey[900] : Colors.grey[100],
                             borderRadius: BorderRadius.circular(12),
                           ),
-                          child: IconButton(icon: Icon(Icons.fingerprint, color: primaryColor, size: 24), onPressed: isAnyLoading ? null : _handleBiometricLogin),
+                          child: IconButton(icon: Icon(Icons.fingerprint, color: accentColor, size: 24), onPressed: isAnyLoading ? null : _handleBiometricLogin),
                         )
                       ]
                     ],
@@ -334,7 +384,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       Text("New here? ", style: TextStyle(fontSize: 14, color: subTextColor)), 
                       GestureDetector(
                         onTap: () { if (!isAnyLoading) Navigator.push(context, MaterialPageRoute(builder: (_) => const RegisterScreen())); }, 
-                        child: Text("Create Account", style: TextStyle(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 14))
+                        child: Text("Create Account", style: TextStyle(color: accentColor, fontWeight: FontWeight.bold, fontSize: 14))
                       )
                     ]
                   ),

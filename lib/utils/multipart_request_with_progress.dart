@@ -4,8 +4,7 @@ import 'package:http/http.dart' as http;
 class MultipartRequestWithProgress extends http.MultipartRequest {
   final void Function(int bytes, int totalBytes) onProgress;
 
-  MultipartRequestWithProgress(String method, Uri url, {required this.onProgress})
-      : super(method, url);
+  MultipartRequestWithProgress(super.method, super.url, {required this.onProgress});
 
   @override
   http.ByteStream finalize() {

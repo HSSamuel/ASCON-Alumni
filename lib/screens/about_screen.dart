@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart'; 
-import 'package:go_router/go_router.dart'; 
 import 'package:package_info_plus/package_info_plus.dart'; // ✅ Added import
 
 class AboutScreen extends StatelessWidget {
+  static final Future<PackageInfo> _packageInfoFuture =
+      PackageInfo.fromPlatform();
+
   const AboutScreen({super.key});
 
   Future<void> _launchURL(String urlString) async {
@@ -21,18 +23,15 @@ class AboutScreen extends StatelessWidget {
     final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
     final cardColor = Theme.of(context).cardColor;
     final primaryColor = Theme.of(context).primaryColor;
+    final accentColor = isDark ? Colors.green[300]! : primaryColor;
     final dividerColor = Theme.of(context).dividerColor;
 
     return PopScope(
-      canPop: false, 
-      onPopInvoked: (didPop) {
-        if (didPop) return;
-        context.go('/home'); // Go to Home Tab[cite: 6]
-      },
+      canPop: true,
       child: Scaffold(
         backgroundColor: scaffoldBg, 
         appBar: AppBar(
-          title: Text("About ASCON", style: GoogleFonts.lato(fontWeight: FontWeight.w600, fontSize: 18)),
+          title: Text("About ASCON", style: AppFonts.text(fontWeight: FontWeight.w600, fontSize: 18)),
           backgroundColor: primaryColor,
           foregroundColor: Colors.white,
           elevation: 0,
@@ -61,13 +60,19 @@ class AboutScreen extends StatelessWidget {
                         color: Colors.white,
                         shape: BoxShape.circle,
                       ),
-                      child: Image.asset('assets/logo.png', height: 60, width: 60),
+                      child: Image.asset(
+                        'assets/logo.png',
+                        height: 60,
+                        width: 60,
+                        errorBuilder: (_, __, ___) =>
+                            Icon(Icons.school, size: 48, color: primaryColor),
+                      ),
                     ),
                     const SizedBox(height: 16),
                     Text(
                       "Administrative Staff College of Nigeria",
                       textAlign: TextAlign.center,
-                      style: GoogleFonts.lato(
+                      style: AppFonts.text(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
                         color: Colors.white,
@@ -78,13 +83,13 @@ class AboutScreen extends StatelessWidget {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                       decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.15),
+                        color: Colors.white.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
                         "...the natural place for human capacity building.",
                         textAlign: TextAlign.center,
-                        style: GoogleFonts.lato(
+                        style: AppFonts.text(
                           color: const Color(0xFFFFD700), // Gold
                           fontWeight: FontWeight.w600,
                           fontSize: 12,
@@ -114,9 +119,9 @@ class AboutScreen extends StatelessWidget {
                         borderRadius: BorderRadius.circular(16),
                         boxShadow: [
                           if (!isDark)
-                            BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 12, offset: const Offset(0, 4)),
+                            BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 12, offset: const Offset(0, 4)),
                         ],
-                        border: Border.all(color: const Color(0xFFD4AF37).withOpacity(0.3), width: 1), 
+                        border: Border.all(color: const Color(0xFFD4AF37).withValues(alpha: 0.3), width: 1), 
                       ),
                       child: Column(
                         children: [
@@ -138,24 +143,25 @@ class AboutScreen extends StatelessWidget {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    // ✅ UPDATED: Styled Name with "Ph.D" in Black/Thin
                                     Text.rich(
                                       TextSpan(
                                         children: [
                                           TextSpan(
-                                            text: "Mrs. Funke F. Adepoju ",
-                                            style: GoogleFonts.lato(
+                                            text: "Mrs. Funke Adepoju Olayomi",
+                                            style: AppFonts.text(
                                               fontSize: 18,
                                               fontWeight: FontWeight.bold,
-                                              color: primaryColor,
+                                              color: accentColor,
                                             ),
                                           ),
                                           TextSpan(
-                                            text: "Ph.D",
-                                            style: GoogleFonts.lato(
-                                              fontSize: 16, 
-                                              fontWeight: FontWeight.w500, // Thin
-                                              color: isDark ? Colors.white70 : Colors.black, // Black (Adaptive)
+                                            text: ", Ph.D",
+                                            style: AppFonts.text(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w500,
+                                              color: isDark
+                                                  ? Colors.white70
+                                                  : Colors.black,
                                             ),
                                           ),
                                         ],
@@ -164,7 +170,7 @@ class AboutScreen extends StatelessWidget {
                                     const SizedBox(height: 4),
                                     Text(
                                       "Director-General",
-                                      style: GoogleFonts.lato(
+                                      style: AppFonts.text(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w600,
                                         color: const Color(0xFFD4AF37), // Gold
@@ -173,7 +179,7 @@ class AboutScreen extends StatelessWidget {
                                     const SizedBox(height: 8),
                                     Text(
                                       "Leading ASCON's mission to shape the future of public service in Nigeria.",
-                                      style: GoogleFonts.lato(
+                                      style: AppFonts.text(
                                         fontSize: 12,
                                         color: isDark ? Colors.grey[400] : Colors.grey[600],
                                         fontStyle: FontStyle.italic
@@ -188,13 +194,13 @@ class AboutScreen extends StatelessWidget {
                           Container(
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
-                              color: primaryColor.withOpacity(0.05),
+                              color: primaryColor.withValues(alpha: 0.05),
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Text(
                               "\"Our mission is clear: we are building a more effective, responsive, and forward-thinking public sector that meets the evolving needs of our nation.\"",
                               textAlign: TextAlign.center,
-                              style: GoogleFonts.lato(
+                              style: AppFonts.text(
                                 fontSize: 13,
                                 height: 1.4,
                                 color: isDark ? Colors.grey[300] : Colors.grey[800],
@@ -235,17 +241,17 @@ class AboutScreen extends StatelessWidget {
                         borderRadius: BorderRadius.circular(16),
                         boxShadow: [
                           if (!isDark)
-                            BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 10, offset: const Offset(0, 3)),
+                            BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 10, offset: const Offset(0, 3)),
                         ],
                       ),
                       child: Column(
                         children: [
                             Text(
                             "Contact Information",
-                            style: GoogleFonts.lato(
+                            style: AppFonts.text(
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
-                              color: primaryColor,
+                              color: accentColor,
                             ),
                           ),
                           const SizedBox(height: 20),
@@ -265,7 +271,7 @@ class AboutScreen extends StatelessWidget {
                     // Connect with ASCON
                     Text(
                       "Connect with ASCON", 
-                      style: GoogleFonts.lato(
+                      style: AppFonts.text(
                         fontSize: 14, 
                         fontWeight: FontWeight.bold, 
                         color: Colors.grey[600]
@@ -273,18 +279,16 @@ class AboutScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 15),
                     
-                    // Social Icons Row
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    // Social Icons (Wrap prevents horizontal overflow on narrow mobile screens)
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 14,
+                      runSpacing: 12,
                       children: [
                         _buildSocialIcon(FontAwesomeIcons.facebook, const Color(0xFF1877F2), "https://web.facebook.com/ascontopobadagry"),
-                        const SizedBox(width: 20),
                         _buildSocialIcon(FontAwesomeIcons.xTwitter, isDark ? Colors.white : Colors.black, "https://x.com/AsconBadagry"),
-                        const SizedBox(width: 20),
                         _buildSocialIcon(FontAwesomeIcons.linkedin, const Color(0xFF0077B5), "https://www.linkedin.com/company/administrative-staff-college-of-nigeria-ascon/about"),
-                        const SizedBox(width: 20),
                         _buildSocialIcon(FontAwesomeIcons.instagram, const Color(0xFFE4405F), "https://www.instagram.com/asconbadagry"),
-                        const SizedBox(width: 20),
                         _buildSocialIcon(FontAwesomeIcons.youtube, const Color(0xFFFF0000), "https://www.youtube.com/@asconbadagry9403"),
                       ],
                     ),
@@ -305,34 +309,41 @@ class AboutScreen extends StatelessWidget {
                         ),
                         child: Text(
                           "VISIT OFFICIAL WEBSITE",
-                          style: GoogleFonts.lato(fontWeight: FontWeight.bold, fontSize: 14),
+                          style: AppFonts.text(fontWeight: FontWeight.bold, fontSize: 14),
                         ),
                       ),
                     ),
 
                     const SizedBox(height: 20),
                     
-                    // ✅ FIX: Dynamic Version Display using package_info_plus
-                    FutureBuilder<PackageInfo>(
-                      future: PackageInfo.fromPlatform(),
-                      builder: (context, snapshot) {
-                        if (!snapshot.hasData) {
-                          return Text(
-                            "ASCON Alumni v...", 
-                            style: GoogleFonts.lato(color: Colors.grey[400], fontSize: 12),
-                          );
-                        }
-                        
-                        final String version = snapshot.data!.version;
-                        final String buildNumber = snapshot.data!.buildNumber;
-                        
-                        return Text(
-                          "ASCON Alumni v$version ($buildNumber)",
-                          style: GoogleFonts.lato(color: Colors.grey[400], fontSize: 12),
-                        );
-                      },
+                    SafeArea(
+                      top: false,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 24),
+                        child: FutureBuilder<PackageInfo>(
+                          future: _packageInfoFuture,
+                          builder: (context, snapshot) {
+                            if (!snapshot.hasData) {
+                              return Text(
+                                "ASCON Alumni v...",
+                                style: AppFonts.text(
+                                    color: Colors.grey[400], fontSize: 12),
+                              );
+                            }
+
+                            final String version = snapshot.data!.version;
+                            final String buildNumber =
+                                snapshot.data!.buildNumber;
+
+                            return Text(
+                              "ASCON Alumni v$version ($buildNumber)",
+                              style: AppFonts.text(
+                                  color: Colors.grey[400], fontSize: 12),
+                            );
+                          },
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 40),
                   ],
                 ),
               ),
@@ -345,11 +356,12 @@ class AboutScreen extends StatelessWidget {
 
   // --- HELPER: Info Card ---
   Widget _buildInfoCard(BuildContext context, {required IconData icon, required String title, required String content}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardColor = Theme.of(context).cardColor;
-    final primaryColor = Theme.of(context).primaryColor;
+    final primaryColor =
+        isDark ? Colors.green[300]! : Theme.of(context).primaryColor;
     final textColor = Theme.of(context).textTheme.bodyLarge?.color;
     final subTextColor = Theme.of(context).textTheme.bodyMedium?.color;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Container(
       width: double.infinity,
@@ -359,7 +371,7 @@ class AboutScreen extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           if (!isDark)
-            BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 10, offset: const Offset(0, 3)),
+            BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 10, offset: const Offset(0, 3)),
         ],
       ),
       child: Column(
@@ -367,7 +379,7 @@ class AboutScreen extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: primaryColor.withOpacity(0.08),
+              color: primaryColor.withValues(alpha: 0.08),
               shape: BoxShape.circle,
             ),
             child: Icon(icon, color: primaryColor, size: 24),
@@ -375,7 +387,7 @@ class AboutScreen extends StatelessWidget {
           const SizedBox(height: 12),
           Text(
             title,
-            style: GoogleFonts.lato(
+            style: AppFonts.text(
               fontSize: 16,
               fontWeight: FontWeight.bold,
               color: textColor,
@@ -385,7 +397,7 @@ class AboutScreen extends StatelessWidget {
           Text(
             content,
             textAlign: TextAlign.justify, 
-            style: GoogleFonts.lato(
+            style: AppFonts.text(
               fontSize: 14,
               height: 1.5,
               color: subTextColor,
@@ -398,24 +410,29 @@ class AboutScreen extends StatelessWidget {
 
   // --- HELPER: Contact Row ---
   Widget _buildContactRow(BuildContext context, IconData icon, String text, {VoidCallback? onTap}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = Theme.of(context).textTheme.bodyLarge?.color;
-    
+    final linkColor =
+        isDark ? Colors.green[300]! : Theme.of(context).primaryColor;
+
     return GestureDetector(
       onTap: onTap,
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.center, 
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(icon, color: const Color(0xFFD4AF37), size: 18),
           const SizedBox(width: 10),
           Flexible(
             child: Text(
               text,
-              textAlign: TextAlign.center, 
-              style: GoogleFonts.lato(
-                fontSize: 14, 
-                color: onTap != null ? Theme.of(context).primaryColor : textColor, 
+              textAlign: TextAlign.center,
+              style: AppFonts.text(
+                fontSize: 14,
+                color: onTap != null ? linkColor : textColor,
                 fontWeight: FontWeight.w500,
-                decoration: onTap != null ? TextDecoration.underline : TextDecoration.none, 
+                decoration: onTap != null
+                    ? TextDecoration.underline
+                    : TextDecoration.none,
               ),
             ),
           ),
@@ -429,10 +446,9 @@ class AboutScreen extends StatelessWidget {
     return GestureDetector(
       onTap: () => _launchURL(url),
       child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 10),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: color.withOpacity(0.1),
+          color: color.withValues(alpha: 0.1),
           shape: BoxShape.circle,
         ),
         child: FaIcon(icon, color: color, size: 22), 

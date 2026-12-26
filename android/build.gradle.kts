@@ -1,14 +1,5 @@
-//
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-    dependencies {
-        // ✅ This allows the app to recognize google-services.json
-        classpath("com.google.gms:google-services:4.4.1")
-    }
-}
+// Plugin versions are managed centrally in settings.gradle.kts
+extra["compileSdkVersion"] = 36
 
 allprojects {
     repositories {
@@ -16,10 +7,10 @@ allprojects {
         mavenCentral()
     }
 
-    // ✅ THIS BLOCK SILENCE WARNINGS
+    // Silences obsolete Java 8 / deprecated API compiler warnings from plugins
     tasks.withType<JavaCompile>().configureEach {
-        options.compilerArgs.add("-Xlint:-options")     // Silences "source value 8 is obsolete"
-        options.compilerArgs.add("-Xlint:-deprecation") // Silences "VIBRATOR_SERVICE... has been deprecated"
+        options.compilerArgs.add("-Xlint:-options")
+        options.compilerArgs.add("-Xlint:-deprecation")
     }
 }
 
@@ -30,6 +21,39 @@ subprojects {
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
+
+// Force older Flutter Android library plugins (e.g., :file_picker) to compile against SDK 36
+// MUST stay above project.evaluationDependsOn(":app")
+subprojects {
+    afterEvaluate {
+        if (project.plugins.hasPlugin("com.android.library")) {
+            val androidExt = extensions.findByName("android")
+            if (androidExt != null) {
+                val getCompileSdk = androidExt.javaClass.methods.firstOrNull {
+                    it.name == "getCompileSdk" && it.parameterTypes.isEmpty()
+                }
+                val currentSdk = getCompileSdk?.invoke(androidExt) as? Int
+                if (currentSdk == null || currentSdk < 36) {
+                    val setCompileSdk = androidExt.javaClass.methods.firstOrNull {
+                        it.name == "setCompileSdk" && it.parameterTypes.size == 1 &&
+                            (it.parameterTypes[0] == Int::class.javaObjectType ||
+                                it.parameterTypes[0] == Int::class.javaPrimitiveType)
+                    }
+                    if (setCompileSdk != null) {
+                        setCompileSdk.invoke(androidExt, 36)
+                    } else {
+                        val setCompileSdkVersion = androidExt.javaClass.methods.firstOrNull {
+                            it.name == "compileSdkVersion" && it.parameterTypes.size == 1 &&
+                                it.parameterTypes[0] == Int::class.javaPrimitiveType
+                        }
+                        setCompileSdkVersion?.invoke(androidExt, 36)
+                    }
+                }
+            }
+        }
+    }
+}
+
 subprojects {
     project.evaluationDependsOn(":app")
 }

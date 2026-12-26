@@ -2,11 +2,11 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:hive/hive.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 
-import '../config.dart';
 import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../services/data_service.dart';
@@ -32,13 +32,14 @@ class EventsState {
     bool? isPosting,
     bool? isAdmin,
     String? errorMessage,
+    bool clearError = false,
   }) {
     return EventsState(
       events: events ?? this.events,
       isLoading: isLoading ?? this.isLoading,
       isPosting: isPosting ?? this.isPosting,
       isAdmin: isAdmin ?? this.isAdmin,
-      errorMessage: errorMessage,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
 }
@@ -48,8 +49,9 @@ class EventsNotifier extends StateNotifier<EventsState> {
   final ApiClient _api = ApiClient();
   final AuthService _authService = AuthService();
 
-  // ✅ Reference the fast local database
-  final Box _cacheBox = Hive.box('ascon_cache');
+  // ✅ Safely reference the local Hive cache when available
+  Box? get _cacheBox =>
+      Hive.isBoxOpen('ascon_cache') ? Hive.box('ascon_cache') : null;
 
   EventsNotifier() : super(const EventsState()) {
     init();
@@ -67,8 +69,9 @@ class EventsNotifier extends StateNotifier<EventsState> {
   }
 
   Future<void> checkAdmin() async {
-    final bool adminStatus = await _authService.isAdmin;
-    state = state.copyWith(isAdmin: adminStatus);
+    // Backend create/delete endpoints require verifyEditor (isAdmin && canEdit)
+    final bool canEditStatus = await _authService.canEdit;
+    if (mounted) state = state.copyWith(isAdmin: canEditStatus);
   }
 
   // =========================================================================
@@ -79,7 +82,7 @@ class EventsNotifier extends StateNotifier<EventsState> {
 
     // 1. MILLISECOND 0: Check Local Cache First (Instant Load)
     if (!silent) {
-      final String? cachedEvents = _cacheBox.get(eventsCacheKey);
+      final String? cachedEvents = _cacheBox?.get(eventsCacheKey);
       if (cachedEvents != null) {
         try {
           final List<dynamic> fetchedEvents = jsonDecode(cachedEvents);
@@ -91,14 +94,18 @@ class EventsNotifier extends StateNotifier<EventsState> {
           });
 
           if (mounted) {
-            state = state.copyWith(isLoading: false, events: fetchedEvents, errorMessage: null);
+            state = state.copyWith(
+              isLoading: false,
+              events: fetchedEvents,
+              clearError: true,
+            );
             debugPrint("⚡ Loaded ${fetchedEvents.length} events instantly from cache.");
           }
         } catch (e) {
           debugPrint("Events Cache read error: $e");
         }
       } else if (state.events.isEmpty) {
-        state = state.copyWith(isLoading: true, errorMessage: null);
+        state = state.copyWith(isLoading: true, clearError: true);
       }
     }
     
@@ -122,11 +129,15 @@ class EventsNotifier extends StateNotifier<EventsState> {
       });
 
       // 4. OVERWRITE CACHE WITH FRESH DATA
-      await _cacheBox.put(eventsCacheKey, jsonEncode(fetchedEvents));
+      await _cacheBox?.put(eventsCacheKey, jsonEncode(fetchedEvents));
 
       // 5. SILENTLY UPDATE UI
       if (mounted) {
-        state = state.copyWith(isLoading: false, events: fetchedEvents);
+        state = state.copyWith(
+          isLoading: false,
+          events: fetchedEvents,
+          clearError: true,
+        );
       }
     } catch (e) {
       if (mounted && state.events.isEmpty) {
@@ -139,15 +150,19 @@ class EventsNotifier extends StateNotifier<EventsState> {
 
   Future<bool> deleteEvent(String eventId) async {
     final previousEvents = state.events;
-    final updatedEvents = state.events.where((e) => (e['_id'] ?? e['id']) != eventId).toList();
+    final updatedEvents =
+        state.events.where((e) => (e['_id'] ?? e['id']) != eventId).toList();
     state = state.copyWith(events: updatedEvents);
 
     try {
       await _api.delete('/api/events/$eventId');
-      await _cacheBox.put('events_list_cache', jsonEncode(updatedEvents)); // Fast delete in cache
+      await _cacheBox?.put('events_list_cache', jsonEncode(updatedEvents));
       return true;
     } catch (e) {
-      state = state.copyWith(events: previousEvents, errorMessage: "Failed to delete event.");
+      if (mounted) {
+        state = state.copyWith(
+            events: previousEvents, errorMessage: "Failed to delete event.");
+      }
       return false;
     }
   }
@@ -163,11 +178,11 @@ class EventsNotifier extends StateNotifier<EventsState> {
 
   Future<String?> createEvent({
     required String title,
-    required String description,
-    required String location,
-    required String time,
-    required String type,
-    required DateTime date,
+    String description = '',
+    String location = '',
+    String time = '',
+    String type = 'News',
+    DateTime? date,
     List<XFile>? images,
   }) async {
     return _uploadContent(
@@ -178,7 +193,7 @@ class EventsNotifier extends StateNotifier<EventsState> {
         'location': location,
         'time': time,
         'type': type,
-        'date': date.toIso8601String(),
+        if (date != null) 'date': date.toIso8601String(),
       },
       images: images,
     );
@@ -186,10 +201,10 @@ class EventsNotifier extends StateNotifier<EventsState> {
 
   Future<String?> createProgramme({
     required String title,
-    required String description,
-    required String location,
-    required String duration,
-    required String fee,
+    String description = '',
+    String location = '',
+    String duration = '',
+    String fee = '',
     List<XFile>? images,
   }) async {
     return _uploadContent(
@@ -210,50 +225,63 @@ class EventsNotifier extends StateNotifier<EventsState> {
     required Map<String, String> fields,
     List<XFile>? images,
   }) async {
+    if (state.isPosting) return "Upload already in progress.";
     state = state.copyWith(isPosting: true);
     try {
-      final token = await _authService.getToken();
-      var request = http.MultipartRequest('POST', Uri.parse('${AppConfig.baseUrl}$endpoint'));
-      request.headers['auth-token'] = token ?? '';
-
-      fields.forEach((key, value) => request.fields[key] = value);
-
-      if (images != null && images.isNotEmpty) {
-        for (var img in images) {
-          if (kIsWeb) {
-            var bytes = await img.readAsBytes();
-            request.files.add(http.MultipartFile.fromBytes('images', bytes, filename: img.name));
-          } else {
-            request.files.add(await http.MultipartFile.fromPath('images', img.path));
-          }
-        }
+      MediaType imageMediaType(String filename) {
+        final lower = filename.toLowerCase();
+        if (lower.endsWith('.png')) return MediaType('image', 'png');
+        if (lower.endsWith('.webp')) return MediaType('image', 'webp');
+        return MediaType('image', 'jpeg');
       }
 
-var response = await request.send();
-final respStr = await response.stream.bytesToString();
+      await _api.multipart(
+        'POST',
+        endpoint,
+        fields: fields,
+        buildFiles: () async {
+          final files = <http.MultipartFile>[];
+          if (images != null && images.isNotEmpty) {
+            for (final img in images) {
+              final contentType = imageMediaType(img.name);
+              if (kIsWeb) {
+                final bytes = await img.readAsBytes();
+                files.add(http.MultipartFile.fromBytes(
+                  'images',
+                  bytes,
+                  filename: img.name,
+                  contentType: contentType,
+                ));
+              } else {
+                files.add(await http.MultipartFile.fromPath(
+                  'images',
+                  img.path,
+                  filename: img.name,
+                  contentType: contentType,
+                ));
+              }
+            }
+          }
+          return files;
+        },
+      );
 
-// Safeguard the state update
-if (mounted) {
-  state = state.copyWith(isPosting: false);
-}
-
-if (response.statusCode == 201) {
-  await loadEvents(silent: true);
-  return null;
-} else {
-  final errorJson = jsonDecode(respStr);
-  return errorJson['message'] ?? "Upload failed";
-}
-} catch (e) {
-  // Safeguard the error catch block
-  if (mounted) {
-    state = state.copyWith(isPosting: false);
+      if (mounted) state = state.copyWith(isPosting: false);
+      if (endpoint == '/api/events') {
+        await loadEvents(silent: true);
+      }
+      return null;
+    } on ApiException catch (e) {
+      if (mounted) state = state.copyWith(isPosting: false);
+      return e.message;
+    } catch (_) {
+      if (mounted) state = state.copyWith(isPosting: false);
+      return "Could not upload content. Please check your connection.";
+    }
   }
-  return "Connection Error: ${e.toString()}";
-}
-  }
 }
 
-final eventsProvider = StateNotifierProvider.autoDispose<EventsNotifier, EventsState>((ref) {
+final eventsProvider =
+    StateNotifierProvider<EventsNotifier, EventsState>((ref) {
   return EventsNotifier();
 });

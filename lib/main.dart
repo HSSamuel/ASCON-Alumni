@@ -13,17 +13,21 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart'; 
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:http/http.dart' as http; 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart'; 
 import 'package:shared_preferences/shared_preferences.dart'; 
+import 'firebase_options.dart';
 
 import 'widgets/web_download_banner.dart';
+import 'services/api_client.dart';
 import 'services/notification_service.dart';
 import 'services/socket_service.dart'; 
-import 'services/auth_service.dart'; 
+import 'services/auth_service.dart';
 import 'config/theme.dart';
+import 'config/storage_config.dart';
 import 'config.dart';
-import 'router.dart'; 
-import 'utils/error_handler.dart'; 
+import 'router.dart';
+import 'services/call_service.dart';
+import 'utils/call_utils.dart';
+import 'utils/error_handler.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = rootNavigatorKey;
 final ValueNotifier<ThemeMode> themeNotifier = ValueNotifier(ThemeMode.system);
@@ -31,22 +35,49 @@ final ProviderContainer providerContainer = ProviderContainer();
 
 Map<String, dynamic>? pendingDeepLink;
 
+// CallKit UUID & channel helpers live in lib/utils/call_utils.dart
+
+int _safeNotificationId(RemoteMessage message) {
+  final dynamic key =
+      message.messageId ?? message.data['messageId'] ?? message.hashCode;
+  final int masked = key.hashCode & 0x7fffffff;
+  return masked == 0 ? 1 : masked;
+}
+
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp(); 
-  await dotenv.load(fileName: "env.txt"); 
+  WidgetsFlutterBinding.ensureInitialized();
+  if (Firebase.apps.isEmpty) {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  }
+  try {
+    if (!dotenv.isInitialized) {
+      await dotenv.load(fileName: "env.txt");
+    }
+  } catch (e) {
+    debugPrint("Background dotenv load failed: $e");
+  }
 
   if (kIsWeb) return;
 
   final type = message.data['type'];
-  final isForeground = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  final isForeground =
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   final silentSystemEvents = ['call_ended', 'call_rejected', 'silent_sync', 'login_sync', 'sync', 'heartbeat'];
   if (silentSystemEvents.contains(type)) {
     if (type == 'call_ended' || type == 'call_rejected') {
-      final String? uuid = message.data['channelName'] ?? message.data['id'];
-      if (uuid != null) {
-        await FlutterCallkitIncoming.endCall(uuid);
+      final String? rawCallKey =
+          (message.data['channelName'] ?? message.data['id'])?.toString();
+      if (rawCallKey != null && rawCallKey.isNotEmpty) {
+        final String callKitId = callKitUuidFromChannel(rawCallKey);
+        await FlutterCallkitIncoming.endCall(callKitId);
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.remove('pending_callkit_$callKitId');
+        } catch (_) {}
       }
     }
     return;
@@ -59,24 +90,28 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   if (type == 'chat_message') {
     try {
       final prefs = await SharedPreferences.getInstance();
-      List<String> pendingChatsJson = prefs.getStringList('pending_background_chats') ?? [];
+      await prefs.reload();
+      List<String> pendingChatsJson =
+          List<String>.from(prefs.getStringList('pending_background_chats') ?? []);
       pendingChatsJson.add(jsonEncode(message.data));
       await prefs.setStringList('pending_background_chats', pendingChatsJson);
-    } catch(e) {
+    } catch (e) {
       debugPrint("Pre-emptive SharedPreferences cache error: $e");
     }
 
     final String? messageId = message.data['messageId'];
     if (messageId != null) {
-      const storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
-      String? token = await storage.read(key: 'auth_token');
-      
-      if (token != null) {
+      String? token = await StorageConfig.storage.read(key: 'auth_token');
+
+      if (token != null && token.isNotEmpty) {
         try {
-          await http.put(
-            Uri.parse('${AppConfig.baseUrl}/api/chat/message/$messageId/delivered'),
-            headers: {'auth-token': token},
-          );
+          await http
+              .put(
+                Uri.parse(
+                    '${AppConfig.baseUrl}/api/chat/message/$messageId/delivered'),
+                headers: {'auth-token': token},
+              )
+              .timeout(const Duration(seconds: 10));
         } catch (e) {
           debugPrint("Delivery receipt failed: $e");
         }
@@ -85,26 +120,50 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 
   if (type == 'incoming_call' || type == 'call_offer' || type == 'video_call') {
-    // ✅ FIX: Properly formatted CallKitParams for v3.x syntax
+    final String rawChannel = message.data['channelName']?.toString().trim() ?? '';
+    if (!rawChannel.startsWith('call_')) {
+      debugPrint("⚠️ Ignoring incoming call push without valid channelName.");
+      return;
+    }
+
+    final String callKitId = callKitUuidFromChannel(rawChannel);
+    final bool isVideo =
+        message.data['isVideoCall']?.toString().toLowerCase() == 'true' ||
+            type == 'video_call';
+    final Map<String, dynamic> callExtra = <String, dynamic>{
+      'channelName': rawChannel,
+      'callerId': message.data['callerId']?.toString() ?? '',
+      'callerName': message.data['callerName']?.toString() ?? 'Alumni User',
+      'callerAvatar': message.data['callerAvatar']?.toString() ?? '',
+      'isVideoCall': isVideo ? 'true' : 'false',
+      'isGroupCall': message.data['isGroupCall']?.toString() ?? 'false',
+      'groupId': message.data['groupId']?.toString() ?? '',
+      'groupName': message.data['groupName']?.toString() ?? '',
+      'receivedAt': DateTime.now().millisecondsSinceEpoch,
+    };
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('pending_callkit_$callKitId', jsonEncode(callExtra));
+    } catch (e) {
+      debugPrint("Failed to cache CallKit payload: $e");
+    }
+
     CallKitParams callKitParams = CallKitParams(
-      id: message.data['channelName'] ?? "call_${DateTime.now().millisecondsSinceEpoch}", 
-      nameCaller: message.data['callerName'] ?? 'Alumni User',
+      id: callKitId,
+      nameCaller: callExtra['callerName'],
       appName: 'ASCON Connect',
-      avatar: message.data['callerAvatar'] ?? '',
-      handle: 'Incoming Call',
-      type: (message.data['isVideoCall'] == "true" || type == 'video_call') ? 1 : 0,
+      avatar: callExtra['callerAvatar'],
+      handle: isVideo ? 'Incoming Video Call' : 'Incoming Call',
+      type: isVideo ? 1 : 0,
       missedCallNotification: const NotificationParams(
         showNotification: true,
         isShowCallback: false,
         subtitle: 'Missed call',
         callbackText: 'Call back',
       ),
-      duration: 30000, 
-      extra: <String, dynamic>{
-        'channelName': message.data['channelName'],
-        'callerId': message.data['callerId'],
-        'callerAvatar': message.data['callerAvatar'] 
-      },
+      duration: 60000,
+      extra: callExtra,
       android: const AndroidParams(
         isCustomNotification: true,
         isShowLogo: false,
@@ -154,21 +213,34 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     ByteArrayAndroidBitmap? largeIcon;
     StyleInformation? styleInfo;
 
-    if (imageUrl != null && imageUrl.isNotEmpty && imageUrl.startsWith('http') && !imageUrl.contains('default-user')) {
+    if (imageUrl != null &&
+        imageUrl.isNotEmpty &&
+        imageUrl.startsWith('http') &&
+        !imageUrl.contains('default-user')) {
       try {
-        final response = await http.get(Uri.parse(imageUrl)).timeout(const Duration(seconds: 5));
-        if (response.statusCode == 200) {
+        final response = await http
+            .get(Uri.parse(imageUrl))
+            .timeout(const Duration(seconds: 5));
+        if (response.statusCode == 200 &&
+            response.bodyBytes.length <= 2 * 1024 * 1024) {
           largeIcon = ByteArrayAndroidBitmap(response.bodyBytes);
-          
+
           if (type == 'chat_message') {
             styleInfo = BigTextStyleInformation(
               body,
               contentTitle: title,
-              htmlFormatContentTitle: true,
-              htmlFormatBigText: true,
+              htmlFormatContentTitle: false,
+              htmlFormatBigText: false,
             );
           } else {
-            styleInfo = BigPictureStyleInformation(largeIcon, largeIcon: largeIcon, contentTitle: title, summaryText: body, htmlFormatContentTitle: true, htmlFormatSummaryText: true);
+            styleInfo = BigPictureStyleInformation(
+              largeIcon,
+              largeIcon: largeIcon,
+              contentTitle: title,
+              summaryText: body,
+              htmlFormatContentTitle: false,
+              htmlFormatSummaryText: false,
+            );
           }
         }
       } catch (e) {
@@ -177,12 +249,12 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     }
 
     if (styleInfo == null && type == 'chat_message') {
-       styleInfo = BigTextStyleInformation(
-         body,
-         contentTitle: title,
-         htmlFormatContentTitle: true,
-         htmlFormatBigText: true,
-       );
+      styleInfo = BigTextStyleInformation(
+        body,
+        contentTitle: title,
+        htmlFormatContentTitle: false,
+        htmlFormatBigText: false,
+      );
     }
 
     List<AndroidNotificationAction> actions = [];
@@ -212,10 +284,17 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     );
 
     await localNotifications.show(
-      message.hashCode.abs(),
+      _safeNotificationId(message),
       title,
       body,
-      NotificationDetails(android: androidDetails),
+      NotificationDetails(
+        android: androidDetails,
+        iOS: const DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
+      ),
       payload: jsonEncode(message.data),
     );
   }
@@ -229,6 +308,8 @@ void main() async {
     if (message != null) {
       if (message.contains("GSI_LOGGER")) return;
       if (message.contains("access_token")) return;
+      if (message.contains("auth-token")) return;
+      if (message.contains("refreshToken")) return;
     }
     defaultDebugPrint(message, wrapWidth: wrapWidth);
   };
@@ -238,72 +319,73 @@ void main() async {
 
     usePathUrlStrategy();
     
-    await dotenv.load(fileName: "env.txt");
-    await Hive.initFlutter();
-    await Hive.openBox('ascon_cache');
+    try {
+      await dotenv.load(fileName: "env.txt");
+    } catch (e) {
+      debugPrint("⚠️ Failed to load env.txt: $e");
+    }
+
+    try {
+      await Hive.initFlutter();
+      await Hive.openBox('ascon_cache');
+    } catch (e) {
+      debugPrint("⚠️ Hive cache corrupted, resetting box: $e");
+      try {
+        await Hive.deleteBoxFromDisk('ascon_cache');
+        await Hive.openBox('ascon_cache');
+      } catch (retryErr) {
+        debugPrint("⚠️ Hive recovery failed (running without disk cache): $retryErr");
+      }
+    }
     
     final prefs = await SharedPreferences.getInstance();
+    final savedTheme = prefs.getString('app_theme_mode');
+    if (savedTheme == 'dark') {
+      themeNotifier.value = ThemeMode.dark;
+    } else if (savedTheme == 'light') {
+      themeNotifier.value = ThemeMode.light;
+    }
+
     try {
       await prefs.setString('bg_api_url', AppConfig.baseUrl);
     } catch (e) {
       debugPrint("Failed to cache background API URL: $e");
     }
     
-    bool hasValidSession = await AuthService().isSessionValid();
+    final bool isMobile = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
+    final bool isDesktop = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.macOS);
+
+    if (kIsWeb || isMobile || isDesktop) {
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        );
+      }
+    }
+
+    if (isMobile) {
+      FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+    }
+
+    final bool hasValidSession = await AuthService().isSessionValid();
     if (hasValidSession) {
       SocketService().initSocket();
     }
 
-    bool isMobile = !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
-    bool isDesktop = !kIsWeb && (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.linux);
-
-    if (kIsWeb || isMobile || isDesktop) {
-      if (kIsWeb) {
-        await Firebase.initializeApp(
-          options: FirebaseOptions(
-            apiKey: AppConfig.firebaseWebApiKey, 
-            authDomain: AppConfig.firebaseWebAuthDomain,
-            projectId: AppConfig.firebaseWebProjectId,
-            storageBucket: AppConfig.firebaseWebStorageBucket,
-            messagingSenderId: AppConfig.firebaseWebMessagingSenderId,
-            appId: AppConfig.firebaseWebAppId,
-            measurementId: AppConfig.firebaseWebMeasurementId,
-          ),
-        );
-      } else {
-        await Firebase.initializeApp();
-      }
-    }
-
-    FlutterError.onError = (errorDetails) {
-      if (!kIsWeb) {
-        FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
-      } else {
-        debugPrint("Flutter Error (Web): ${errorDetails.exception}");
-      }
-    };
-    
-    PlatformDispatcher.instance.onError = (error, stack) {
-      if (!kIsWeb) {
-        FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
-      } else {
-        debugPrint("Platform Error (Web): $error\n$stack");
-      }
-      return true;
-    };
-
-    if (isMobile) {
-       FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
-    }
-
     runApp(UncontrolledProviderScope(
-      container: providerContainer, 
-      child: const MyApp()
+      container: providerContainer,
+      child: const MyApp(),
     ));
-    
   }, (error, stack) {
     debugPrint("🔴 Uncaught Zone Error: $error\n$stack");
-    if (!kIsWeb) {
+    final bool isMobilePlatform = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
+    if (isMobilePlatform && Firebase.apps.isNotEmpty) {
       FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
     }
   });
@@ -318,39 +400,49 @@ class MyApp extends StatefulWidget {
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   StreamSubscription? _callSubscription;
+  StreamSubscription? _callKitSubscription;
+  StreamSubscription? _fcmOpenSubscription;
   static bool _isNavigatingToCall = false;
-  Timer? _offlineGracePeriodTimer; 
+  bool _wasBackgrounded = false;
+  bool _isWebCallBannerOpen = false;
+  String? _webBannerChannelName;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this); 
+    WidgetsBinding.instance.addObserver(this);
     _listenForIncomingCalls();
-    _listenForCallKitEvents(); 
+    _listenForCallKitEvents();
     _setupInteractedMessage();
     _triggerColdStartSync();
-    _checkActiveCallsOnColdStart(); 
+    _checkActiveCallsOnColdStart();
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this); 
+    WidgetsBinding.instance.removeObserver(this);
     _callSubscription?.cancel();
-    _offlineGracePeriodTimer?.cancel();
+    _callKitSubscription?.cancel();
+    _fcmOpenSubscription?.cancel();
     super.dispose();
   }
 
   Future<void> _ingestBackgroundMessages() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      List<String> pendingChatsJson = prefs.getStringList('pending_background_chats') ?? [];
+      await prefs.reload();
+      List<String> pendingChatsJson =
+          prefs.getStringList('pending_background_chats') ?? [];
       
       if (pendingChatsJson.isNotEmpty) {
         var chatBox = Hive.isBoxOpen('ascon_cache') 
             ? Hive.box('ascon_cache') 
             : await Hive.openBox('ascon_cache');
             
-        List<dynamic> existingChats = chatBox.get('pending_background_chats', defaultValue: []);
+        final rawExisting =
+            chatBox.get('pending_background_chats', defaultValue: []);
+        final List<dynamic> existingChats =
+            rawExisting is List ? List<dynamic>.from(rawExisting) : [];
         
         for (String jsonStr in pendingChatsJson) {
           existingChats.add(jsonDecode(jsonStr));
@@ -364,45 +456,161 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
   }
 
+  Future> _extractCallKitExtra(
+      dynamic rawExtra, String? callId) async {
+    final Map<String, dynamic> merged = {};
+
+    if (callId != null && callId.isNotEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.reload();
+        final cached = prefs.getString('pending_callkit_$callId');
+        if (cached != null && cached.isNotEmpty) {
+          final decoded = jsonDecode(cached);
+          if (decoded is Map) {
+            merged.addAll(Map<String, dynamic>.from(decoded));
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (rawExtra is Map) {
+      rawExtra.forEach((key, value) {
+        if (key != null && value != null && value.toString().isNotEmpty) {
+          merged[key.toString()] = value;
+        }
+      });
+    } else if (rawExtra is String && rawExtra.trim().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(rawExtra);
+        if (decoded is Map) {
+          decoded.forEach((key, value) {
+            if (key != null && value != null && value.toString().isNotEmpty) {
+              merged[key.toString()] = value;
+            }
+          });
+        }
+      } catch (_) {}
+    }
+
+    return merged;
+  }
+
+  Future<void> _clearCachedCallKitPayload(String? callId) async {
+    if (callId == null || callId.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('pending_callkit_$callId');
+    } catch (_) {}
+  }
+
   Future<void> _checkActiveCallsOnColdStart() async {
     if (kIsWeb) return;
     try {
       final activeCalls = await FlutterCallkitIncoming.activeCalls();
-      if (activeCalls is List && activeCalls.isNotEmpty) {
-        
-        // ✅ FIX: Cast to dynamic to bypass Web Stub compilation errors, and use dot notation
-        final dynamic call = activeCalls[0];
-        final dynamic data = call.extra;
-        
-        if (data == null) return;
+      if (activeCalls.isEmpty) return;
 
-        final currentPath = appRouter.routerDelegate.currentConfiguration.uri.path;
+      final dynamic call = activeCalls[0];
+      final String? callId = (call is Map ? call['id'] : call.id)?.toString();
+      final dynamic rawExtra = call is Map ? call['extra'] : call.extra;
+      final Map<String, dynamic> data =
+          await _extractCallKitExtra(rawExtra, callId);
 
-        if (currentPath == '/') {
-          pendingDeepLink = {
-            'type': call.type == 1 ? 'video_call' : 'incoming_call',
-            'callerName': call.nameCaller ?? "Alumni User",
-            'callerId': data['callerId'] ?? "",
-            'channelName': data['channelName'] ?? call.id ?? "",
-            'callerAvatar': data['callerAvatar'] ?? call.avatar ?? "",
-            'isGroupCall': data['isGroupCall'] == 'true' || data['isGroupCall'] == true,
-            'isVideoCall': call.type == 1,
-          };
-          return;
+      final String channelName = (data['channelName'] ?? '').toString().trim();
+      if (!channelName.startsWith('call_')) {
+        if (callId != null && callId.isNotEmpty) {
+          await FlutterCallkitIncoming.endCall(callId).catchError((_) {});
         }
+        return;
+      }
 
-        if (_isNavigatingToCall) return; 
-        _isNavigatingToCall = true;
+      // Discard stale CallKit entries older than 75 seconds if not yet joined
+      final int? receivedAtMs = int.tryParse(data['receivedAt']?.toString() ?? '');
+      if (receivedAtMs != null &&
+          DateTime.now().millisecondsSinceEpoch - receivedAtMs > 75000) {
+        if (callId != null && callId.isNotEmpty) {
+          await FlutterCallkitIncoming.endCall(callId).catchError((_) {});
+          await _clearCachedCallKitPayload(callId);
+        }
+        return;
+      }
+
+      final dynamic callType = call is Map ? call['type'] : call.type;
+      final dynamic rawAccepted =
+          call is Map ? call['isAccepted'] : null;
+      final bool wasAccepted = rawAccepted == true ||
+          rawAccepted?.toString().toLowerCase() == 'true';
+
+      final String callerName =
+          (call is Map ? call['nameCaller'] : call.nameCaller)?.toString() ??
+              data['callerName']?.toString() ??
+              "Alumni User";
+      final String? callAvatar =
+          (call is Map ? call['avatar'] : call.avatar)?.toString();
+
+      final bool isVideo = callType == 1 ||
+          callType == '1' ||
+          data['isVideoCall']?.toString().toLowerCase() == 'true';
+      final bool isGroup =
+          data['isGroupCall'] == 'true' || data['isGroupCall'] == true;
+      final String callerId = (data['callerId'] ?? "").toString();
+      final String callerAvatar =
+          (data['callerAvatar'] ?? callAvatar ?? "").toString();
+      final String? groupId = data['groupId']?.toString().isNotEmpty == true
+          ? data['groupId'].toString()
+          : null;
+
+      if (!await AuthService().isSessionValid()) return;
+      SocketService().initSocket();
+
+      final currentPath =
+          appRouter.routerDelegate.currentConfiguration.uri.path;
+
+      if (currentPath.isEmpty || currentPath == '/') {
+        pendingDeepLink = {
+          'type': isVideo ? 'video_call' : 'incoming_call',
+          'callerName': callerName,
+          'callerId': callerId,
+          'channelName': channelName,
+          'callerAvatar': callerAvatar,
+          'isGroupCall': isGroup,
+          'isVideoCall': isVideo,
+          'groupId': groupId,
+          'autoAccept': wasAccepted,
+        };
+        return;
+      }
+
+      final currentRoute =
+          appRouter.routerDelegate.currentConfiguration.uri.toString();
+      if (_isNavigatingToCall ||
+          currentRoute.contains('/call') ||
+          CallService().hasOngoingOrRingingCall) {
+        return;
+      }
+      _isNavigatingToCall = true;
+
+      try {
+        final userMap = await AuthService().getCachedUser();
+        final currentUserName = userMap?['fullName'] ?? "Alumni User";
+        final currentUserAvatar = userMap?['profilePicture'];
+
         appRouter.push('/call', extra: {
-          'isGroupCall': data['isGroupCall'] == 'true' || data['isGroupCall'] == true,
-          'isVideoCall': call.type == 1,
-          'remoteName': call.nameCaller ?? "Alumni User",
-          'remoteId': data['callerId'] ?? "",
-          'channelName': data['channelName'] ?? call.id ?? "",
-          'remoteAvatar': data['callerAvatar'] ?? call.avatar ?? "",
+          'isGroupCall': isGroup,
+          'isVideoCall': isVideo,
+          'groupId': groupId,
+          'remoteName': callerName,
+          'remoteId': callerId,
+          'channelName': channelName,
+          'remoteAvatar': callerAvatar,
           'isIncoming': true,
-          'autoAccept': true,
-        }).then((_) => _isNavigatingToCall = false);
+          'autoAccept': wasAccepted,
+          'currentUserName': currentUserName,
+          'currentUserAvatar': currentUserAvatar,
+        }).whenComplete(() => _isNavigatingToCall = false);
+      } catch (e) {
+        _isNavigatingToCall = false;
+        debugPrint("Cold start call push error: $e");
       }
     } catch (e) {
       debugPrint("Cold start CallKit check failed: $e");
@@ -422,28 +630,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
 
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
-      _offlineGracePeriodTimer = Timer(const Duration(seconds: 4), () {
-        try {
-          SocketService().socket?.emit('go_offline');
-          Future.delayed(const Duration(milliseconds: 100), () {
-            SocketService().disconnect(); 
-          });
-        } catch (e) {
-          debugPrint("Offline emit failed: $e");
-        }
-      });
-    } 
-    else if (state == AppLifecycleState.resumed) {
+    // SocketService owns background pause/resume disconnect (with active-call protection).
+    // MyApp only syncs background chats and state on resume.
+    if (state == AppLifecycleState.paused) {
+      _wasBackgrounded = true;
+    } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
+      _wasBackgrounded = false;
       _ingestBackgroundMessages();
 
-      if (_offlineGracePeriodTimer != null && _offlineGracePeriodTimer!.isActive) {
-        _offlineGracePeriodTimer!.cancel();
-      } else {
+      if (!CallService().hasOngoingOrRingingCall) {
         AuthService().isSessionValid().then((isValid) {
-          if (isValid) {
-            SocketService().initSocket(); 
-            SocketService().socket?.emit('go_online'); 
+          if (isValid && !CallService().hasOngoingOrRingingCall) {
             AuthService().performGlobalSilentSync();
           }
         });
@@ -452,114 +649,228 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   Future<void> _setupInteractedMessage() async {
-    RemoteMessage? initialMessage = await FirebaseMessaging.instance.getInitialMessage();
+    RemoteMessage? initialMessage =
+        await FirebaseMessaging.instance.getInitialMessage();
     if (initialMessage != null) {
       _handleNotificationClick(initialMessage);
     }
-    FirebaseMessaging.onMessageOpenedApp.listen(_handleNotificationClick);
+    _fcmOpenSubscription =
+        FirebaseMessaging.onMessageOpenedApp.listen(_handleNotificationClick);
   }
 
   void _handleNotificationClick(RemoteMessage message) {
     final currentPath = appRouter.routerDelegate.currentConfiguration.uri.path;
-    
-    if (currentPath == '/') {
+
+    if (currentPath.isEmpty || currentPath == '/') {
       pendingDeepLink = message.data;
     } else {
-      _executeDeepLink(message.data); 
+      _executeDeepLink(message.data);
     }
   }
 
   void _executeDeepLink(Map<String, dynamic> data) async {
     if (data['type'] == 'incoming_call' || data['type'] == 'video_call') {
-      if (_isNavigatingToCall) return; 
+      final currentRoute =
+          appRouter.routerDelegate.currentConfiguration.uri.toString();
+      if (_isNavigatingToCall || currentRoute.contains('/call')) return;
       _isNavigatingToCall = true;
 
-      final currentRoute = appRouter.routerDelegate.currentConfiguration.uri.toString();
-      if (currentRoute.contains('/call')) return;
+      try {
+        final userMap = await AuthService().getCachedUser();
+        final currentUserName = userMap?['fullName'] ?? "Alumni User";
+        final currentUserAvatar = userMap?['profilePicture'];
 
-      final userMap = await AuthService().getCachedUser();
-      final currentUserName = userMap?['fullName'] ?? "Alumni User";
-      final currentUserAvatar = userMap?['profilePicture'];
-
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        appRouter.push('/call', extra: {
-          'isGroupCall': data['isGroupCall'] == 'true' || data['isGroupCall'] == true,
-          'isVideoCall': data['isVideoCall'] == 'true' || data['isVideoCall'] == true,
-          'remoteName': data['callerName'] ?? data['groupName'] ?? "Alumni User",
-          'remoteId': data['callerId'] ?? "",
-          'channelName': data['channelName'] ?? "",
-          'remoteAvatar': data['callerAvatar'] ?? data['callerPic'], 
-          'isIncoming': true,
-          'currentUserName': currentUserName,
-          'currentUserAvatar': currentUserAvatar,
-        }).then((_) => _isNavigatingToCall = false);
-      });
-    } 
-    else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          try {
+            appRouter.push('/call', extra: {
+              'isGroupCall':
+                  data['isGroupCall'] == 'true' || data['isGroupCall'] == true,
+              'isVideoCall':
+                  data['isVideoCall'] == 'true' || data['isVideoCall'] == true,
+              'groupId': data['groupId']?.toString(),
+              'remoteName':
+                  data['callerName'] ?? data['groupName'] ?? "Alumni User",
+              'remoteId': data['callerId'] ?? "",
+              'channelName': data['channelName'] ?? "",
+              'remoteAvatar': data['callerAvatar'] ?? data['callerPic'],
+              'isIncoming': true,
+              'autoAccept': data['autoAccept'] == true,
+              'currentUserName': currentUserName,
+              'currentUserAvatar': currentUserAvatar,
+            }).whenComplete(() => _isNavigatingToCall = false);
+          } catch (e) {
+            _isNavigatingToCall = false;
+            debugPrint("Deep link call push error: $e");
+          }
+        });
+      } catch (e) {
+        _isNavigatingToCall = false;
+        debugPrint("Deep link call error: $e");
+      }
+    } else {
       NotificationService().handleNavigation(data);
     }
   }
 
   void _listenForCallKitEvents() {
     if (kIsWeb) return;
-    // ✅ FIX: Use dynamic dispatch to bypass Web stub compilation failures
-    FlutterCallkitIncoming.onEvent.listen((dynamic eventObj) async { 
+    _callKitSubscription =
+        FlutterCallkitIncoming.onEvent.listen((dynamic eventObj) async {
       if (eventObj == null) return;
-      
+
       final String eventName = eventObj.event.toString();
+      final Map<String, dynamic> data = eventObj.body is Map
+          ? Map<String, dynamic>.from(eventObj.body as Map)
+          : <String, dynamic>{};
+      final String? callId = data['id']?.toString();
 
       if (eventName.contains('actionCallAccept')) {
-          final dynamic data = eventObj.body;
-          String channelName = data['extra']?['channelName'] ?? data['id'] ?? "";
-          String callerId = data['extra']?['callerId'] ?? "";
-          String callerAvatar = data['extra']?['callerAvatar'] ?? data['avatar'] ?? ""; 
+        final extra = await _extractCallKitExtra(data['extra'], callId);
+        final String channelName =
+            (extra['channelName'] ?? '').toString().trim();
 
-          final currentPath = appRouter.routerDelegate.currentConfiguration.uri.path;
-
-          if (currentPath == '/') {
-            pendingDeepLink = {
-              'type': data['type'] == 1 ? 'video_call' : 'incoming_call',
-              'callerName': data['nameCaller'] ?? "Alumni User",
-              'callerId': callerId,
-              'channelName': channelName,
-              'callerAvatar': callerAvatar,
-              'isGroupCall': data['extra']?['isGroupCall'] == 'true' || data['extra']?['isGroupCall'] == true,
-              'isVideoCall': data['type'] == 1,
-            };
-            return;
+        if (!channelName.startsWith('call_')) {
+          debugPrint("⚠️ CallKit accept ignored: missing valid channelName.");
+          if (callId != null && callId.isNotEmpty) {
+            await FlutterCallkitIncoming.endCall(callId).catchError((_) {});
           }
+          return;
+        }
 
-          if (_isNavigatingToCall) return; 
-          _isNavigatingToCall = true;
+        if (!await AuthService().isSessionValid()) {
+          if (callId != null && callId.isNotEmpty) {
+            await FlutterCallkitIncoming.endCall(callId).catchError((_) {});
+          }
+          return;
+        }
 
-          final currentRoute = appRouter.routerDelegate.currentConfiguration.uri.toString();
-          if (currentRoute.contains('/call')) return;
+        // Wake socket immediately in parallel with route transition
+        SocketService().initSocket();
 
+        final String callerId = (extra['callerId'] ?? '').toString();
+        final String callerName = data['nameCaller']?.toString() ??
+            extra['callerName']?.toString() ??
+            "Alumni User";
+        final String callerAvatar =
+            (extra['callerAvatar'] ?? data['avatar'] ?? '').toString();
+        final bool isGroup = extra['isGroupCall'] == 'true' ||
+            extra['isGroupCall'] == true;
+        final bool isVideo = data['type'] == 1 ||
+            data['type'] == '1' ||
+            extra['isVideoCall'] == 'true' ||
+            extra['isVideoCall'] == true;
+        final String? groupId =
+            extra['groupId']?.toString().isNotEmpty == true
+                ? extra['groupId'].toString()
+                : null;
+
+        final currentPath =
+            appRouter.routerDelegate.currentConfiguration.uri.path;
+
+        if (currentPath.isEmpty || currentPath == '/') {
+          pendingDeepLink = {
+            'type': isVideo ? 'video_call' : 'incoming_call',
+            'callerName': callerName,
+            'callerId': callerId,
+            'channelName': channelName,
+            'callerAvatar': callerAvatar,
+            'isGroupCall': isGroup,
+            'isVideoCall': isVideo,
+            'groupId': groupId,
+            'autoAccept': true,
+          };
+          return;
+        }
+
+        // Prevent duplicate /call push if cold-start pendingDeepLink already queued it
+        pendingDeepLink = null;
+
+        final currentRoute =
+            appRouter.routerDelegate.currentConfiguration.uri.toString();
+        if (_isNavigatingToCall ||
+            currentRoute.contains('/call') ||
+            CallService().hasOngoingOrRingingCall) {
+          return;
+        }
+        _isNavigatingToCall = true;
+
+        try {
           final userMap = await AuthService().getCachedUser();
           final currentUserName = userMap?['fullName'] ?? "Alumni User";
           final currentUserAvatar = userMap?['profilePicture'];
 
           appRouter.push('/call', extra: {
-            'isGroupCall': false, 
-            'isVideoCall': data['type'] == 1,
-            'remoteName': data['nameCaller'] ?? "Alumni User",
+            'isGroupCall': isGroup,
+            'isVideoCall': isVideo,
+            'groupId': groupId,
+            'remoteName': callerName,
             'remoteId': callerId,
             'channelName': channelName,
-            'remoteAvatar': callerAvatar, 
+            'remoteAvatar': callerAvatar,
             'isIncoming': true,
             'autoAccept': true,
             'currentUserName': currentUserName,
             'currentUserAvatar': currentUserAvatar,
-          }).then((_) => _isNavigatingToCall = false);
-          
+          }).whenComplete(() => _isNavigatingToCall = false);
+        } catch (e) {
+          _isNavigatingToCall = false;
+          debugPrint("CallKit accept error: $e");
+        }
       } else if (eventName.contains('actionCallDecline')) {
-          SocketService().socket?.emit('reject_call', {'reason': 'user_busy'});
+        final extra = await _extractCallKitExtra(data['extra'], callId);
+        await _clearCachedCallKitPayload(callId);
+
+        final String? callerId = extra['callerId']?.toString().trim();
+        final String rawChannel =
+            (extra['channelName'] ?? '').toString().trim();
+        final String? validChannel =
+            rawChannel.startsWith('call_') ? rawChannel : null;
+
+        final socket = SocketService().socket;
+        if (socket != null && socket.connected) {
+          socket.emit('reject_call', {
+            if (callerId != null && callerId.isNotEmpty)
+              'targetUserId': callerId,
+            if (validChannel != null) 'channelName': validChannel,
+            'reason': 'declined',
+          });
+        } else if (validChannel != null ||
+            (callerId != null && callerId.isNotEmpty)) {
+          // Backgrounded/locked fallback: notify caller immediately via REST
+          ApiClient().post('/api/calls/decline', {
+            if (validChannel != null) 'channelName': validChannel,
+            if (callerId != null && callerId.isNotEmpty)
+              'targetUserId': callerId,
+            'reason': 'declined',
+          }).catchError((e) {
+            debugPrint("REST decline fallback failed: $e");
+            return <String, dynamic>{};
+          });
+        }
+      } else if (eventName.contains('actionCallEnded') ||
+          eventName.contains('actionCallTimeout')) {
+        await _clearCachedCallKitPayload(callId);
       }
     });
   }
 
   void _listenForIncomingCalls() {
     _callSubscription = SocketService().callEvents.listen((event) async {
+      if (kIsWeb && event['type'] == 'ended' && _isWebCallBannerOpen) {
+        final endedChannel = event['data'] is Map
+            ? event['data']['channelName']?.toString()
+            : null;
+        if (endedChannel == null || endedChannel == _webBannerChannelName) {
+          final ctx = navigatorKey.currentContext;
+          if (ctx != null &&
+              ctx.mounted &&
+              Navigator.of(ctx, rootNavigator: true).canPop()) {
+            Navigator.of(ctx, rootNavigator: true).pop();
+          }
+        }
+        return;
+      }
+
       if (event['type'] == 'incoming') {
         final data = event['data'];
         
@@ -570,41 +881,60 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
         final currentPath = appRouter.routerDelegate.currentConfiguration.uri.path;
         
-        final isAuthScreen = currentPath == '/' || currentPath == '/login';
-        final isAlreadyInCall = currentPath == '/call';
+        final isBlockedScreen = currentPath.isEmpty ||
+            currentPath == '/' ||
+            currentPath == '/login' ||
+            currentPath == '/landing' ||
+            currentPath == '/update' ||
+            currentPath == '/notification_permission' ||
+            currentPath.startsWith('/reset-password');
+        final isAlreadyInCall = currentPath == '/call' ||
+            CallService().isJoined ||
+            CallService().isCallActive;
 
         if (isAlreadyInCall) {
           SocketService().socket?.emit('reject_call', {
             'targetUserId': data['callerId'],
-            'reason': 'user_busy'
+            if (data['channelName'] != null) 'channelName': data['channelName'],
+            'reason': 'user_busy',
           });
           return;
         }
 
-        if (!isAuthScreen) {
-          final userMap = await AuthService().getCachedUser();
-          final currentUserName = userMap?['fullName'] ?? "Alumni User";
-          final currentUserAvatar = userMap?['profilePicture'];
-
-          final callArgs = {
-            'isGroupCall': isGroup, 
-            'isVideoCall': data['callerData']?['isVideoCall'] ?? false, 
-            'remoteName': displayRemoteName,
-            'remoteId': data['callerId'] ?? "", 
-            'channelName': data['channelName'] ?? "",
-            'remoteAvatar': data['callerData']?['callerAvatar'], 
-            'isIncoming': true, 
-            'currentUserName': currentUserName,
-            'currentUserAvatar': currentUserAvatar,
-          };
-
-          if (kIsWeb) {
-            _showWebCallBanner(callArgs);
-          } else {
-            if (_isNavigatingToCall) return; 
+        if (!isBlockedScreen) {
+          if (!kIsWeb) {
+            if (_isNavigatingToCall) return;
             _isNavigatingToCall = true;
+          }
 
-            appRouter.push('/call', extra: callArgs).then((_) => _isNavigatingToCall = false);
+          try {
+            final userMap = await AuthService().getCachedUser();
+            final currentUserName = userMap?['fullName'] ?? "Alumni User";
+            final currentUserAvatar = userMap?['profilePicture'];
+
+            final callArgs = {
+              'isGroupCall': isGroup,
+              'isVideoCall': data['callerData']?['isVideoCall'] ?? false,
+              'groupId': data['callerData']?['groupId']?.toString(),
+              'remoteName': displayRemoteName,
+              'remoteId': data['callerId'] ?? "",
+              'channelName': data['channelName'] ?? "",
+              'remoteAvatar': data['callerData']?['callerAvatar'],
+              'isIncoming': true,
+              'currentUserName': currentUserName,
+              'currentUserAvatar': currentUserAvatar,
+            };
+
+            if (kIsWeb) {
+              _showWebCallBanner(callArgs);
+            } else {
+              appRouter
+                  .push('/call', extra: callArgs)
+                  .whenComplete(() => _isNavigatingToCall = false);
+            }
+          } catch (e) {
+            _isNavigatingToCall = false;
+            debugPrint("Incoming call navigation error: $e");
           }
         }
       }
@@ -612,8 +942,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   void _showWebCallBanner(Map<String, dynamic> callArgs) {
+    if (_isWebCallBannerOpen) return;
     final context = navigatorKey.currentContext;
     if (context == null) return;
+
+    _isWebCallBannerOpen = true;
+    _webBannerChannelName = callArgs['channelName']?.toString();
 
     showGeneralDialog(
       context: context,
@@ -638,7 +972,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                   borderRadius: BorderRadius.circular(20),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withOpacity(0.2), 
+                      color: Colors.black.withValues(alpha: 0.2), 
                       blurRadius: 20, 
                       offset: const Offset(0, 10)
                     )
@@ -684,7 +1018,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                         Navigator.pop(context);
                         SocketService().socket?.emit('reject_call', {
                           'targetUserId': callArgs['remoteId'],
-                          'reason': 'declined'
+                          if (callArgs['channelName'] != null)
+                            'channelName': callArgs['channelName'],
+                          'reason': 'declined',
                         });
                       },
                       child: Container(
@@ -697,7 +1033,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                     GestureDetector(
                       onTap: () {
                         Navigator.pop(context);
-                        appRouter.push('/call', extra: callArgs);
+                        appRouter.push('/call', extra: {
+                          ...callArgs,
+                          'autoAccept': true,
+                        });
                       },
                       child: Container(
                         padding: EdgeInsets.all(isSmallScreen ? 10 : 14),
@@ -721,7 +1060,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           child: child,
         );
       },
-    );
+    ).whenComplete(() {
+      _isWebCallBannerOpen = false;
+      _webBannerChannelName = null;
+    });
   }
 
   @override

@@ -1,6 +1,6 @@
 // lib/screens/update_screen.dart
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class UpdateScreen extends StatelessWidget {
@@ -8,10 +8,17 @@ class UpdateScreen extends StatelessWidget {
 
   const UpdateScreen({super.key, required this.playStoreUrl});
 
-  Future<void> _launchStore() async {
-    final Uri url = Uri.parse(playStoreUrl);
-    if (await canLaunchUrl(url)) {
-      await launchUrl(url, mode: LaunchMode.externalApplication);
+  Future<void> _launchStore(BuildContext context) async {
+    final uri = Uri.tryParse(playStoreUrl);
+    if (uri != null && await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } else if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              "Could not open store link. Please update ASCON Alumni from Play Store."),
+        ),
+      );
     }
   }
 
@@ -39,7 +46,7 @@ class UpdateScreen extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(0.1),
+                    color: Colors.orange.withValues(alpha: 0.1),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(
@@ -54,7 +61,7 @@ class UpdateScreen extends StatelessWidget {
                 Text(
                   "Update Required",
                   textAlign: TextAlign.center,
-                  style: GoogleFonts.lato(
+                  style: AppFonts.text(
                     fontSize: 26,
                     fontWeight: FontWeight.w900,
                     color: textColor,
@@ -66,7 +73,7 @@ class UpdateScreen extends StatelessWidget {
                 Text(
                   "We've added new features and fixed some bugs to improve your experience. Please update the ASCON Alumni app to continue.",
                   textAlign: TextAlign.center,
-                  style: GoogleFonts.lato(
+                  style: AppFonts.text(
                     fontSize: 15,
                     height: 1.5,
                     color: subTextColor,
@@ -80,7 +87,7 @@ class UpdateScreen extends StatelessWidget {
                   width: double.infinity,
                   height: 50,
                   child: ElevatedButton(
-                    onPressed: _launchStore,
+                    onPressed: () => _launchStore(context),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: primaryColor,
                       foregroundColor: Colors.white,
@@ -91,7 +98,7 @@ class UpdateScreen extends StatelessWidget {
                     ),
                     child: Text(
                       "UPDATE NOW",
-                      style: GoogleFonts.lato(
+                      style: AppFonts.text(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
                         letterSpacing: 1.2,

@@ -1,11 +1,11 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart'; // ✅ RIVERPOD
-import 'package:google_fonts/google_fonts.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../viewmodels/dashboard_view_model.dart';
 import '../viewmodels/events_view_model.dart';
 import '../widgets/shimmer_utils.dart'; 
 import 'event_detail_screen.dart';
@@ -21,7 +21,19 @@ class EventsScreen extends ConsumerStatefulWidget {
 class _EventsScreenState extends ConsumerState<EventsScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _selectedCategory = "All";
-  final List<String> _categories = ["All", "News", "Reunion", "Webinar", "Workshop", "General"];
+  final List<String> _categories = [
+    "All",
+    "News",
+    "Event",
+    "Reunion",
+    "Webinar",
+    "Seminar",
+    "Conference",
+    "Workshop",
+    "Symposium",
+    "AGM",
+    "Induction",
+  ];
 
   @override
   void dispose() {
@@ -31,20 +43,38 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
 
   Future<void> _addToCalendar(Map<String, dynamic> event) async {
     try {
-      final title = Uri.encodeComponent(event['title'] ?? "ASCON Event");
-      final details = Uri.encodeComponent(event['description'] ?? "");
-      final location = Uri.encodeComponent(event['location'] ?? "Online");
+      final rawDesc = (event['description'] ?? "").toString();
+      final clippedDesc =
+          rawDesc.length > 500 ? "${rawDesc.substring(0, 500)}..." : rawDesc;
+      final title = Uri.encodeComponent((event['title'] ?? "ASCON Event").toString());
+      final details = Uri.encodeComponent(clippedDesc);
+      final location = Uri.encodeComponent((event['location'] ?? "Online").toString());
       
-      DateTime start = DateTime.now();
-      if (event['date'] != null) {
-        start = DateTime.parse(event['date']);
+      DateTime start =
+          DateTime.tryParse(event['date']?.toString() ?? '')?.toLocal() ??
+              DateTime.now();
+
+      final String rawTime = (event['time'] ?? '').toString().trim();
+      final timeMatch =
+          RegExp(r'^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$', caseSensitive: false)
+              .firstMatch(rawTime);
+      if (timeMatch != null) {
+        int hour = int.tryParse(timeMatch.group(1) ?? '') ?? start.hour;
+        final int minute = int.tryParse(timeMatch.group(2) ?? '0') ?? 0;
+        final String? meridiem = timeMatch.group(3)?.toUpperCase();
+        if (meridiem == 'PM' && hour < 12) hour += 12;
+        if (meridiem == 'AM' && hour == 12) hour = 0;
+        if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+          start = DateTime(start.year, start.month, start.day, hour, minute);
+        }
       }
+
       DateTime end = start.add(const Duration(hours: 2));
 
       final fmt = DateFormat("yyyyMMdd'T'HHmmss");
       final dates = "${fmt.format(start)}/${fmt.format(end)}";
 
-      final urlString = "https://www.google.com/calendar/render?action=TEMPLATE&text=$title&dates=$dates&details=$details&location=$location";
+      final urlString = "https://www.google.com/calendar/render?action=TEMPLATE&text=$title&dates=$dates&ctz=Africa/Lagos&details=$details&location=$location";
       
       if (await canLaunchUrl(Uri.parse(urlString))) {
         await launchUrl(Uri.parse(urlString), mode: LaunchMode.externalApplication);
@@ -71,7 +101,21 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
     );
 
     if (confirm == true) {
-      ref.read(eventsProvider.notifier).deleteEvent(id);
+      final success = await ref.read(eventsProvider.notifier).deleteEvent(id);
+      if (!mounted) return;
+      if (success) {
+        ref.read(dashboardProvider.notifier).loadData(isRefresh: true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("Event deleted")),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Failed to delete event."),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     }
   }
 
@@ -100,7 +144,9 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
     }).toList();
 
     final featuredEvents = allEvents.take(3).toList();
-    final bool showFeatured = featuredEvents.isNotEmpty && _searchController.text.isEmpty;
+    final bool showFeatured = featuredEvents.isNotEmpty &&
+        _searchController.text.isEmpty &&
+        _selectedCategory == "All";
 
     // Calculate card width
     final screenWidth = MediaQuery.of(context).size.width;
@@ -128,20 +174,31 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
               decoration: BoxDecoration(
                 color: cardColor,
                 boxShadow: [
-                  BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 4))
+                  BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, 4))
                 ]
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text("Events", style: GoogleFonts.lato(fontSize: 28, fontWeight: FontWeight.w900, color: textColor)),
-                      IconButton(
-                        icon: Icon(Icons.calendar_month_outlined, color: Colors.grey[600]),
-                        onPressed: () {},
-                      )
+                      if (Navigator.canPop(context)) ...[
+                        IconButton(
+                          icon: Icon(Icons.arrow_back, color: textColor),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          onPressed: () => Navigator.pop(context),
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      Text(
+                        "Events",
+                        style: AppFonts.text(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                          color: textColor,
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 16),
@@ -178,7 +235,7 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
                                 children: [
                                   Padding(
                                     padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
-                                    child: Text("Featured", style: GoogleFonts.lato(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey[600])),
+                                    child: Text("Featured", style: AppFonts.text(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey[600])),
                                   ),
                                   SizedBox(
                                     height: 200,
@@ -187,10 +244,12 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
                                       padding: const EdgeInsets.symmetric(horizontal: 16),
                                       itemCount: featuredEvents.length,
                                       separatorBuilder: (c, i) => const SizedBox(width: 16), 
-                                      itemBuilder: (context, index) => _buildFeaturedCard(
-                                        context, 
-                                        featuredEvents[index], 
-                                        cardWidth 
+                                      itemBuilder: (context, index) =>
+                                          _buildFeaturedCard(
+                                        context,
+                                        Map<String, dynamic>.from(
+                                            featuredEvents[index] as Map),
+                                        cardWidth,
                                       ),
                                     ),
                                   ),
@@ -213,7 +272,7 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
                                       child: ChoiceChip(
                                         label: Text(cat),
                                         selected: isSelected,
-                                        selectedColor: primaryColor.withOpacity(0.2),
+                                        selectedColor: primaryColor.withValues(alpha: 0.2),
                                         labelStyle: TextStyle(
                                           color: isSelected ? primaryColor : Colors.grey[600],
                                           fontWeight: isSelected ? FontWeight.bold : FontWeight.normal
@@ -231,19 +290,44 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
                             ),
                           ),
 
+                          if (eventsState.errorMessage != null)
+                            SliverToBoxAdapter(
+                              child: Container(
+                                margin:
+                                    const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: Colors.redAccent.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  eventsState.errorMessage!,
+                                  style: const TextStyle(
+                                    color: Colors.redAccent,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                            ),
+
                           // C. EVENTS LIST
                           if (filteredEvents.isEmpty)
                             SliverToBoxAdapter(
                               child: Padding(
                                 padding: const EdgeInsets.all(40.0),
-                                child: Center(child: Text("No events found.", style: GoogleFonts.lato(color: Colors.grey))),
+                                child: Center(child: Text("No events found.", style: AppFonts.text(color: Colors.grey))),
                               ),
                             )
                           else
                             SliverList(
                               delegate: SliverChildBuilderDelegate(
                                 // ✅ Updated to pass isAdmin
-                                (context, index) => _buildEventRow(filteredEvents[index], eventsState.isAdmin),
+                                (context, index) => _buildEventRow(
+                                  Map<String, dynamic>.from(
+                                      filteredEvents[index] as Map),
+                                  eventsState.isAdmin,
+                                ),
                                 childCount: filteredEvents.length,
                               ),
                             ),
@@ -259,39 +343,61 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
     );
   }
 
-  Widget _buildFeaturedCard(BuildContext context, Map<String, dynamic> event, double cardWidth) {
-    final title = event['title'] ?? "Untitled";
-    final dateRaw = event['date'];
-    String dateStr = "Upcoming";
-    if (dateRaw != null) {
-      dateStr = DateFormat("EEE, MMM d").format(DateTime.parse(dateRaw));
+  Widget _buildFeaturedCard(
+      BuildContext context, Map<String, dynamic> event, double cardWidth) {
+    final title = event['title']?.toString() ?? "Untitled";
+    final parsedDate =
+        DateTime.tryParse(event['date']?.toString() ?? '')?.toLocal();
+    final String dateStr = parsedDate != null
+        ? DateFormat("EEE, MMM d").format(parsedDate)
+        : "Upcoming";
+
+    String image = (event['image'] ?? event['imageUrl'] ?? '').toString();
+    if (image.isEmpty &&
+        event['images'] is List &&
+        (event['images'] as List).isNotEmpty) {
+      image = event['images'][0].toString();
     }
-    final image = event['image'] ?? event['imageUrl'];
-    final id = event['_id'] ?? event['id'] ?? DateTime.now().toString();
+    final id = (event['_id'] ?? event['id'] ?? title).toString();
 
     return Container(
-      width: cardWidth, 
-      key: ValueKey(id), 
+      width: cardWidth,
+      key: ValueKey(id),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
         color: Theme.of(context).cardColor,
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 4))],
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withValues(alpha: 0.05),
+              blurRadius: 10,
+              offset: const Offset(0, 4))
+        ],
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(16),
         child: Stack(
           children: [
             Positioned.fill(
-              child: image != null 
-                ? CachedNetworkImage(imageUrl: image, fit: BoxFit.cover)
-                : Container(color: Colors.grey[300], child: const Icon(Icons.event, size: 50, color: Colors.grey)),
+              child: image.startsWith('http')
+                  ? CachedNetworkImage(
+                      imageUrl: image,
+                      fit: BoxFit.cover,
+                      errorWidget: (c, u, e) => Container(
+                          color: Colors.grey[300],
+                          child: const Icon(Icons.event,
+                              size: 50, color: Colors.grey)),
+                    )
+                  : Container(
+                      color: Colors.grey[300],
+                      child: const Icon(Icons.event,
+                          size: 50, color: Colors.grey)),
             ),
             Positioned.fill(
               child: Container(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter, end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Colors.black.withOpacity(0.8)],
+                    colors: [Colors.transparent, Colors.black.withValues(alpha: 0.8)],
                   ),
                 ),
               ),
@@ -312,7 +418,7 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
                     maxLines: 4, 
                     textAlign: TextAlign.center,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.lato(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
+                    style: AppFonts.text(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
                   ),
                 ],
               ),
@@ -322,9 +428,17 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
                 color: Colors.transparent,
                 child: InkWell(
                   onTap: () {
-                    final String resolvedId = (event['_id'] ?? event['id'] ?? '').toString();
-                    final safeData = {...event.map((key, value) => MapEntry(key, value.toString())), '_id': resolvedId};
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => EventDetailScreen(eventData: safeData)));
+                    final String resolvedId =
+                        (event['_id'] ?? event['id'] ?? '').toString();
+                    final safeData = <String, dynamic>{
+                      ...event,
+                      '_id': resolvedId,
+                    };
+                    Navigator.of(context, rootNavigator: true).push(
+                      MaterialPageRoute(
+                        builder: (_) => EventDetailScreen(eventData: safeData),
+                      ),
+                    );
                   },
                 ),
               ),
@@ -338,32 +452,44 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
   // ✅ Updated to accept isAdmin parameter
   Widget _buildEventRow(Map<String, dynamic> event, bool isAdmin) {
     final title = event['title'] ?? "Event";
-    final location = event['location'] ?? "TBA";
+    final location = (event['location'] ?? '').toString().trim();
     final id = event['_id'] ?? event['id'] ?? DateTime.now().toString();
     
-    DateTime dateObj = DateTime.now();
-    if (event['date'] != null) dateObj = DateTime.parse(event['date']);
-    
-    final day = DateFormat("d").format(dateObj);
-    final month = DateFormat("MMM").format(dateObj).toUpperCase();
-    final time = event['time'] ?? DateFormat("h:mm a").format(dateObj);
+    final DateTime? parsedDate =
+        DateTime.tryParse(event['date']?.toString() ?? '')?.toLocal();
+    final day = parsedDate != null ? DateFormat("d").format(parsedDate) : "--";
+    final month = parsedDate != null
+        ? DateFormat("MMM").format(parsedDate).toUpperCase()
+        : "TBA";
+    final rawTime = event['time']?.toString().trim() ?? '';
+    final time = rawTime.isNotEmpty
+        ? rawTime
+        : (parsedDate != null ? DateFormat("h:mm a").format(parsedDate) : "TBA");
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = Theme.of(context).textTheme.bodyLarge?.color;
 
     return Container(
-      key: ValueKey(id), 
+      key: ValueKey(id),
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.withOpacity(0.1)),
+        border: Border.all(color: Colors.grey.withValues(alpha: 0.1)),
       ),
       child: InkWell(
         onTap: () {
-          final String resolvedId = (event['_id'] ?? event['id'] ?? '').toString();
-          final safeData = {...event.map((key, value) => MapEntry(key, value.toString())), '_id': resolvedId};
-          Navigator.push(context, MaterialPageRoute(builder: (_) => EventDetailScreen(eventData: safeData)));
+          final String resolvedId =
+              (event['_id'] ?? event['id'] ?? '').toString();
+          final safeData = <String, dynamic>{
+            ...event,
+            '_id': resolvedId,
+          };
+          Navigator.of(context, rootNavigator: true).push(
+            MaterialPageRoute(
+              builder: (_) => EventDetailScreen(eventData: safeData),
+            ),
+          );
         },
         borderRadius: BorderRadius.circular(12),
         child: Padding(
@@ -380,7 +506,7 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(month, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.green[700])),
-                    Text(day, style: GoogleFonts.lato(fontSize: 18, fontWeight: FontWeight.w900, color: textColor)),
+                    Text(day, style: AppFonts.text(fontSize: 18, fontWeight: FontWeight.w900, color: textColor)),
                   ],
                 ),
               ),
@@ -389,17 +515,27 @@ class _EventsScreenState extends ConsumerState<EventsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: GoogleFonts.lato(fontWeight: FontWeight.bold, fontSize: 16, color: textColor)),
+                    Text(title, style: AppFonts.text(fontWeight: FontWeight.bold, fontSize: 16, color: textColor)),
                     const SizedBox(height: 4),
                     Row(
                       children: [
                         Icon(Icons.access_time, size: 12, color: Colors.grey[500]),
                         const SizedBox(width: 4),
                         Text(time, style: TextStyle(fontSize: 12, color: Colors.grey[600])),
-                        const SizedBox(width: 10),
-                        Icon(Icons.location_on, size: 12, color: Colors.grey[500]),
-                        const SizedBox(width: 4),
-                        Flexible(child: Text(location, style: TextStyle(fontSize: 12, color: Colors.grey[600]), overflow: TextOverflow.ellipsis)),
+                        if (location.isNotEmpty) ...[
+                          const SizedBox(width: 10),
+                          Icon(Icons.location_on,
+                              size: 12, color: Colors.grey[500]),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              location,
+                              style: TextStyle(
+                                  fontSize: 12, color: Colors.grey[600]),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
                       ],
                     )
                   ],

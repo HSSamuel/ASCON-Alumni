@@ -4,9 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 
+import '../config/storage_config.dart';
 import '../services/data_service.dart';
 import '../services/auth_service.dart';
 import '../services/socket_service.dart';
+import 'events_view_model.dart';
+import 'updates_view_model.dart';
 
 class ProfileState {
   final Map<String, dynamic>? userProfile;
@@ -17,7 +20,7 @@ class ProfileState {
 
   const ProfileState({
     this.userProfile,
-    this.isLoading = false, 
+    this.isLoading = false,
     this.isOnline = false,
     this.lastSeen,
     this.completionPercent = 0.0,
@@ -28,34 +31,52 @@ class ProfileState {
     bool? isLoading,
     bool? isOnline,
     String? lastSeen,
+    bool clearLastSeen = false,
     double? completionPercent,
   }) {
     return ProfileState(
       userProfile: userProfile ?? this.userProfile,
       isLoading: isLoading ?? this.isLoading,
       isOnline: isOnline ?? this.isOnline,
-      lastSeen: lastSeen ?? this.lastSeen,
+      lastSeen: clearLastSeen ? null : (lastSeen ?? this.lastSeen),
       completionPercent: completionPercent ?? this.completionPercent,
     );
   }
 }
 
 class ProfileNotifier extends StateNotifier<ProfileState> {
+  final Ref _ref;
   final DataService _dataService = DataService();
   final AuthService _authService = AuthService();
-  final Box _cacheBox = Hive.box('ascon_cache');
-  
-  Timer? _presenceTimer; 
+  Box? get _cacheBox =>
+      Hive.isBoxOpen('ascon_cache') ? Hive.box('ascon_cache') : null;
 
-  ProfileNotifier() : super(const ProfileState()) {
+  StreamSubscription? _statusSubscription;
+  StreamSubscription? _socketReadySub;
+
+  ProfileNotifier(this._ref) : super(const ProfileState()) {
+    _socketReadySub = SocketService().onSocketReady.listen((_) {
+      if (!mounted) return;
+      final connected = SocketService().socket?.connected == true;
+      if (!connected) return;
+      final uid =
+          (state.userProfile?['userId'] ?? state.userProfile?['_id'])
+              ?.toString();
+      final myId = SocketService().currentUserId;
+      if (uid != null && myId != null && uid == myId) {
+        state = state.copyWith(
+          isOnline: true,
+          clearLastSeen: true,
+        );
+      }
+    });
     loadProfile();
   }
 
   @override
   void dispose() {
-    _presenceTimer?.cancel();
-    SocketService().socket?.off('user_status_result', _handleDirectPresenceUpdate);
-    SocketService().socket?.off('user_status_update', _handleDirectPresenceUpdate);
+    _statusSubscription?.cancel();
+    _socketReadySub?.cancel();
     super.dispose();
   }
 
@@ -67,21 +88,28 @@ class ProfileNotifier extends StateNotifier<ProfileState> {
     }
 
     if (!isRefresh && !showSkeleton) {
-      final String? cachedProfileStr = _cacheBox.get(cacheKey);
+      final String? cachedProfileStr = _cacheBox?.get(cacheKey);
       if (cachedProfileStr != null) {
         try {
           final Map<String, dynamic> cachedProfile = jsonDecode(cachedProfileStr);
           if (mounted) {
+            final bool isSocketConnected =
+                SocketService().socket?.connected == true;
             state = state.copyWith(
               userProfile: cachedProfile,
               isLoading: false,
-              isOnline: cachedProfile['isOnline'] == true,
-              lastSeen: cachedProfile['lastSeen']?.toString(),
+              isOnline: isSocketConnected,
+              lastSeen: isSocketConnected
+                  ? null
+                  : cachedProfile['lastSeen']?.toString(),
+              clearLastSeen: isSocketConnected,
               completionPercent: _calculateCompletion(cachedProfile),
             );
           }
-          if (cachedProfile['_id'] != null) {
-            _listenToSocket(cachedProfile['_id']);
+          final cachedUid =
+              (cachedProfile['userId'] ?? cachedProfile['_id'])?.toString();
+          if (cachedUid != null && cachedUid.isNotEmpty) {
+            _listenToSocket(cachedUid);
           }
         } catch (e) {
           debugPrint("Profile Cache read error: $e");
@@ -102,12 +130,51 @@ class ProfileNotifier extends StateNotifier<ProfileState> {
         String? lastSeen = profile['lastSeen']?.toString();
         final percent = _calculateCompletion(profile);
 
-        await _cacheBox.put(cacheKey, jsonEncode(profile));
+        await _cacheBox?.put(cacheKey, jsonEncode(profile));
+
+        // Keep cached_user in sync so admin/editor role updates apply without re-login
+        try {
+          final existingCached = await _authService.getCachedUser() ?? {};
+          final mergedCached = {
+            ...existingCached,
+            'id': profile['userId'] ?? profile['_id'] ?? existingCached['id'],
+            'fullName': profile['fullName'] ?? existingCached['fullName'],
+            'email': profile['email'] ?? existingCached['email'],
+            'isAdmin': profile['isAdmin'] ?? existingCached['isAdmin'] ?? false,
+            'canEdit': profile['canEdit'] ?? existingCached['canEdit'] ?? false,
+            'profilePicture':
+                profile['profilePicture'] ?? existingCached['profilePicture'],
+            'alumniId': profile['alumniId'] ?? existingCached['alumniId'],
+            'yearOfAttendance': profile['yearOfAttendance'] ??
+                existingCached['yearOfAttendance'],
+            'programmeTitle':
+                profile['programmeTitle'] ?? existingCached['programmeTitle'],
+            'customProgramme':
+                profile['customProgramme'] ?? existingCached['customProgramme'],
+            'hasSeenWelcome': profile['hasSeenWelcome'] ??
+                existingCached['hasSeenWelcome'] ??
+                false,
+          };
+          final bool roleChanged =
+              mergedCached['isAdmin'] != existingCached['isAdmin'] ||
+                  mergedCached['canEdit'] != existingCached['canEdit'];
+          await StorageConfig.storage
+              .write(key: 'cached_user', value: jsonEncode(mergedCached));
+          if (roleChanged && mounted) {
+            _ref.read(eventsProvider.notifier).checkAdmin();
+            _ref.read(updatesProvider.notifier).refreshPermissions();
+          }
+        } catch (e) {
+          debugPrint("⚠️ Failed to sync cached_user: $e");
+        }
+
+        if (!mounted) return;
 
         // 🛡️ THE "SELF-PRESENCE" PARADOX FIX 🛡️
         // ✅ FIX 1: Check userId before _id so it properly matches Auth ID
-        final targetUserId = profile['userId'] ?? profile['_id'];
-        final myId = SocketService().currentUserId;
+        final String? targetUserId =
+            (profile['userId'] ?? profile['_id'])?.toString();
+        final String? myId = SocketService().currentUserId;
 
         if (myId != null && targetUserId == myId) {
           // If it's MY profile, ignore the database. My physical connection is the source of truth.
@@ -128,11 +195,14 @@ class ProfileNotifier extends StateNotifier<ProfileState> {
           isLoading: false,
           isOnline: isOnline,
           lastSeen: lastSeen,
-          completionPercent: percent
+          clearLastSeen: lastSeen == null,
+          completionPercent: percent,
         );
         
-        if (profile['_id'] != null) {
-          _listenToSocket(profile['_id']);
+        final resolvedUid =
+            (profile['userId'] ?? profile['_id'])?.toString();
+        if (resolvedUid != null && resolvedUid.isNotEmpty) {
+          _listenToSocket(resolvedUid);
         }
       } else {
         state = state.copyWith(isLoading: false);
@@ -164,15 +234,17 @@ class ProfileNotifier extends StateNotifier<ProfileState> {
 
       state = state.copyWith(
         isOnline: incomingOnline,
-        lastSeen: incomingLastSeen
+        lastSeen: incomingLastSeen,
+        clearLastSeen: incomingLastSeen == null,
       );
     }
   }
 
   void refreshPresence() {
     // ✅ FIX 1: Check userId before _id
-    final targetUserId = state.userProfile?['userId'] ?? state.userProfile?['_id'];
-    if (targetUserId != null) {
+    final targetUserId =
+        (state.userProfile?['userId'] ?? state.userProfile?['_id'])?.toString();
+    if (targetUserId != null && targetUserId.isNotEmpty) {
       _requestPresence(targetUserId);
     }
   }
@@ -180,56 +252,53 @@ class ProfileNotifier extends StateNotifier<ProfileState> {
   void _requestPresence(String userId) {
     try {
       SocketService().checkUserStatus(userId);
-      SocketService().socket?.emit('check_user_status', {'userId': userId});
     } catch (e) {
       debugPrint("Profile presence request error: $e");
     }
   }
 
   void _listenToSocket(String? userId) {
-    if (userId == null) return;
-
-    // ✅ FIX: Remove old listeners to prevent multi-firing on pull-to-refresh
-    SocketService().socket?.off('user_status_result', _handleDirectPresenceUpdate);
-    SocketService().socket?.off('user_status_update', _handleDirectPresenceUpdate);
-
-    final myId = SocketService().currentUserId;
-
-    // ✅ FIX: Only start the 10-second spam timer if we are looking at SOMEONE ELSE.
-    if (userId != myId) {
-      _requestPresence(userId);
-      _presenceTimer?.cancel();
-      _presenceTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-        _requestPresence(userId);
-      });
-    } else {
-      // If it is ME, kill the timer entirely. The server no longer gets to tell me if I am online!
-      _presenceTimer?.cancel();
-    }
-
-    SocketService().socket?.on('user_status_result', _handleDirectPresenceUpdate);
-    SocketService().socket?.on('user_status_update', _handleDirectPresenceUpdate);
+    if (userId == null || userId.isEmpty) return;
+    _statusSubscription?.cancel();
+    _statusSubscription =
+        SocketService().userStatusStream.listen(_handleDirectPresenceUpdate);
   }
 
   double _calculateCompletion(Map<String, dynamic> data) {
-    int total = 5; 
+    int total = 5;
     int filled = 0;
-    
-    if (data['profilePicture'] != null && data['profilePicture'].toString().isNotEmpty) filled++;
-    if (data['jobTitle'] != null && data['jobTitle'].toString().isNotEmpty) filled++;
-    if (data['organization'] != null && data['organization'].toString().isNotEmpty) filled++;
-    if (data['bio'] != null && data['bio'].toString().isNotEmpty) filled++;
-    if (data['yearOfAttendance'] != null && data['yearOfAttendance'].toString().isNotEmpty) filled++;
-    
+
+    if (data['profilePicture'] != null &&
+        data['profilePicture'].toString().trim().isNotEmpty) {
+      filled++;
+    }
+    if (data['jobTitle'] != null &&
+        data['jobTitle'].toString().trim().isNotEmpty) {
+      filled++;
+    }
+    if (data['organization'] != null &&
+        data['organization'].toString().trim().isNotEmpty) {
+      filled++;
+    }
+    if (data['bio'] != null &&
+        data['bio'].toString().trim().isNotEmpty) {
+      filled++;
+    }
+    if (data['yearOfAttendance'] != null &&
+        data['yearOfAttendance'].toString().trim().isNotEmpty) {
+      filled++;
+    }
+
     return filled / total;
   }
 
   Future<void> logout() async {
-    SocketService().logoutUser();
+    // AuthService.logout() handles remote logout, socket disconnect, cache clear, and navigation
     await _authService.logout();
   }
 }
 
-final profileProvider = StateNotifierProvider.autoDispose<ProfileNotifier, ProfileState>((ref) {
-  return ProfileNotifier();
+final profileProvider =
+    StateNotifierProvider<ProfileNotifier, ProfileState>((ref) {
+  return ProfileNotifier(ref);
 });

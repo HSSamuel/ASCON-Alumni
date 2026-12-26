@@ -3,18 +3,22 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'; 
 import 'package:flutter/foundation.dart'; 
-import 'package:google_fonts/google_fonts.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import 'package:audioplayers/audioplayers.dart'; 
 import 'package:agora_rtc_engine/agora_rtc_engine.dart'; 
-import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart' hide CallEvent; 
-import 'package:flutter_callkit_incoming/entities/entities.dart' hide CallEvent; 
+import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
+import '../services/api_client.dart';
+import '../services/auth_service.dart';
 import '../services/call_service.dart';
 import '../services/socket_service.dart';
+import '../utils/call_utils.dart';
+import 'package:go_router/go_router.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 class CallScreen extends StatefulWidget {
   final bool isGroupCall;          
   final bool isVideoCall;          
+  final String? groupId;
   final List<String>? targetIds;   
   final String remoteName;
   final String? remoteId;          
@@ -29,6 +33,7 @@ class CallScreen extends StatefulWidget {
     super.key, 
     this.isGroupCall = false, 
     this.isVideoCall = false,      
+    this.groupId,
     this.targetIds,
     required this.remoteName, 
     this.remoteId,
@@ -45,14 +50,24 @@ class CallScreen extends StatefulWidget {
 }
 
 class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
+  static const MethodChannel _callWindowChannel =
+      MethodChannel('com.ascon.app/call_window');
   final CallService _callService = CallService();
   final SocketService _socketService = SocketService();
   final AudioPlayer _audioPlayer = AudioPlayer(); 
+
+  void _setAndroidCallWindowFlags(bool enabled) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    _callWindowChannel
+        .invokeMethod<void>('setCallWindowFlags', {'enabled': enabled})
+        .catchError((_) {});
+  }
   
-  late String _currentChannel; 
-  
-  Map<int, String> _participantNames = {}; 
-  Map<int, String> _participantAvatars = {};
+  late String _currentChannel;
+  int _myUid = 0;
+
+  final Map<int, String> _participantNames = {};
+  final Map<int, String> _participantAvatars = {};
 
   String _status = "Connecting...";
   bool _isMuted = false;
@@ -60,22 +75,27 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
   String _selectedAudioRoute = 'Earpiece'; 
   bool _isConnected = false;
   bool _hasAccepted = false;
-  bool _isDisconnecting = false; 
-  int _activeGroupUsers = 0; 
-  bool _isDialing = false; 
+  bool _isDisconnecting = false;
+  bool _hasEndedUI = false;
+  bool _isMergingCollision = false;
+  int _activeGroupUsers = 0;
+  bool _isDialing = false;
 
   StreamSubscription<CallEvent>? _listener;
   StreamSubscription<Map<String, dynamic>>? _socketListener;
   StreamSubscription<Map<String, dynamic>>? _userStatusSub; 
   
   Timer? _callTimer;
-  Duration _callDuration = Duration.zero;
+  final ValueNotifier<Duration> _callDurationNotifier =
+      ValueNotifier<Duration>(Duration.zero);
   late AnimationController _pulseController;
 
   @override
   void initState() {
     super.initState();
-    WakelockPlus.enable();
+    _callService.isRinging = true;
+    WakelockPlus.enable().catchError((_) {});
+    _setAndroidCallWindowFlags(true);
     
     _currentChannel = widget.channelName; 
     
@@ -95,7 +115,12 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
     if (widget.isIncoming) {
       if (widget.autoAccept) {
         _status = "Connecting...";
-        _acceptIncomingCall();
+        _hasAccepted = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_isDisconnecting) {
+            _acceptIncomingCall(fromAutoAccept: true);
+          }
+        });
       } else {
         _status = widget.isVideoCall ? "Incoming Video Call..." : "Incoming Call...";
         _pulseController.repeat(reverse: true);
@@ -112,103 +137,277 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
     }
   }
 
-  void _playRingtone() async {
-    await _audioPlayer.setReleaseMode(ReleaseMode.loop);
-    await _audioPlayer.play(AssetSource('sounds/ringtone.mp3'));
-  }
-
-  void _playDialingSound() async {
-    _isDialing = true;
-    await _audioPlayer.setReleaseMode(ReleaseMode.loop);
-    
-    if (_isDialing && mounted && (_status == "Calling..." || _status == "Ringing...")) {
-      await _audioPlayer.play(AssetSource('sounds/dialing.mp3'));
+  Future<void> _playRingtone() async {
+    try {
+      await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+      await _audioPlayer.play(AssetSource('sounds/ringtone.mp3'));
+    } catch (e) {
+      debugPrint("Ringtone playback skipped: $e");
     }
   }
 
-  void _stopAudio() async {
-    _isDialing = false; 
-    await _audioPlayer.stop();
+  Future<void> _playDialingSound() async {
+    _isDialing = true;
+    try {
+      await _audioPlayer.setReleaseMode(ReleaseMode.loop);
+      if (_isDialing &&
+          mounted &&
+          (_status == "Calling..." || _status == "Ringing...")) {
+        await _audioPlayer.play(AssetSource('sounds/dialing.mp3'));
+      }
+    } catch (e) {
+      debugPrint("Dialing sound playback skipped: $e");
+    }
   }
 
-  void _startOutgoingCall() async {
-    int myUid = (widget.currentUserName ?? "Unknown User").hashCode.abs(); 
-    bool success = await _callService.joinCall(channelName: _currentChannel, isVideo: widget.isVideoCall, uid: myUid); 
-    
-    if (!mounted) return; 
+  Future<void> _stopAudio() async {
+    _isDialing = false;
+    try {
+      await _audioPlayer.stop();
+    } catch (_) {}
+  }
 
-    if (success) {
-      if (!kIsWeb) {
-        _callService.setAudioRoute(_selectedAudioRoute); 
+  Future<int> _resolveMyUid() async {
+    if (_myUid != 0) return _myUid;
+    final String seed = (await AuthService().currentUserId) ??
+        '${widget.currentUserName ?? "user"}_${DateTime.now().microsecondsSinceEpoch}';
+    // Deterministic 31-bit positive FNV-1a hash (valid Agora uint32 UID > 0)
+    int hash = 0x811c9dc5;
+    for (final unit in seed.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    _myUid = hash == 0 ? 1 : hash;
+    return _myUid;
+  }
+
+  Future<bool> _ensureSocketConnected() async {
+    if (_socketService.socket != null && _socketService.socket!.connected) {
+      return true;
+    }
+    await _socketService.initSocket();
+    int waited = 0;
+    while ((_socketService.socket == null ||
+            !_socketService.socket!.connected) &&
+        waited < 3000) {
+      await Future.delayed(const Duration(milliseconds: 150));
+      waited += 150;
+      if (!mounted || _isDisconnecting) return false;
+    }
+    return _socketService.socket?.connected == true;
+  }
+
+  Future<void> _startOutgoingCall() async {
+    try {
+      await _startOutgoingCallInner();
+    } catch (e) {
+      debugPrint("Outgoing call error: $e");
+      if (mounted && !_isDisconnecting) _endCallUI("Call Failed");
+    }
+  }
+
+  Future<void> _startOutgoingCallInner() async {
+    final bool socketReady = await _ensureSocketConnected();
+    if (!mounted || _isDisconnecting) return;
+    if (!socketReady) {
+      _endCallUI("Connection Failed");
+      return;
+    }
+
+    final int myUid = await _resolveMyUid();
+    if (!mounted || _isDisconnecting) return;
+
+    final Map<String, dynamic> callerPayload = {
+      'callerName': widget.currentUserName ?? "Unknown User",
+      'callerAvatar': widget.currentUserAvatar,
+      'isGroupCall': widget.isGroupCall,
+      'isVideoCall': widget.isVideoCall,
+      'groupName': widget.remoteName,
+      if (widget.groupId != null && widget.groupId!.isNotEmpty)
+        'groupId': widget.groupId,
+    };
+
+    if (!widget.isGroupCall && widget.remoteId != null) {
+      // Create CallLog on server FIRST so /api/agora/token authorizes this session
+      final ack = await _socketService.initiateCall(
+        widget.remoteId!,
+        _currentChannel,
+        callerPayload,
+      );
+      if (!mounted || _isDisconnecting) return;
+
+      if (ack['ok'] != true) {
+        if (_isMergingCollision) return;
+        final reason = ack['reason']?.toString();
+        // user_busy and collision_merge are handled by the accompanying call_ended socket event
+        if (reason == 'user_busy' || reason == 'collision_merge') return;
+        _endCallUI("Call Failed");
+        return;
       }
 
-      _socketService.socket?.emit('join_room', _currentChannel);
+      final bool success = await _callService.joinCall(
+        channelName: _currentChannel,
+        isVideo: widget.isVideoCall,
+        uid: myUid,
+      );
+      if (!mounted || _isDisconnecting) return;
 
-      Future.delayed(const Duration(milliseconds: 500), () {
-        _socketService.socket?.emit('call_participant_info', {
-          'channelName': _currentChannel,
-          'uid': myUid,
-          'name': widget.currentUserName ?? "Unknown User",
-          'avatar': widget.currentUserAvatar ?? ""
-        });
-      });
-
-      Map<String, dynamic> callerPayload = {
-        'callerName': widget.currentUserName ?? "Unknown User", 
-        'callerAvatar': widget.currentUserAvatar,
-        'isGroupCall': widget.isGroupCall,
-        'isVideoCall': widget.isVideoCall, 
-        'groupName': widget.remoteName 
-      };
-
-      if (widget.isGroupCall && widget.targetIds != null) {
-        for (String target in widget.targetIds!) {
-          _socketService.initiateCall(target, _currentChannel, callerPayload);
-        }
-      } else if (widget.remoteId != null) {
-        _socketService.initiateCall(widget.remoteId!, _currentChannel, callerPayload);
+      if (!success) {
+        _socketService.endCall(widget.remoteId!, _currentChannel);
+        _endCallUI("Call Failed");
+        return;
       }
     } else {
-      _endCallUI("Call Failed");
+      final bool success = await _callService.joinCall(
+        channelName: _currentChannel,
+        isVideo: widget.isVideoCall,
+        uid: myUid,
+        groupId: widget.groupId,
+      );
+      if (!mounted || _isDisconnecting) return;
+
+      if (!success) {
+        _endCallUI("Call Failed");
+        return;
+      }
+
+      if (widget.targetIds != null) {
+        for (final String target in widget.targetIds!) {
+          _socketService.initiateCall(target, _currentChannel, callerPayload);
+        }
+      }
+    }
+
+    if (_callService.localUid != 0) {
+      _myUid = _callService.localUid;
+    }
+
+    if (!kIsWeb) {
+      _callService.setAudioRoute(_selectedAudioRoute);
+    }
+
+    final bool joinedRoom =
+        await _socketService.joinRoomWithAck(_currentChannel);
+    if (joinedRoom && mounted && !_isDisconnecting) {
+      _socketService.socket?.emit('call_participant_info', {
+        'channelName': _currentChannel,
+        'uid': _myUid,
+        'name': widget.currentUserName ?? "Unknown User",
+        'avatar': widget.currentUserAvatar ?? "",
+      });
     }
   }
 
-  void _acceptIncomingCall() async {
-    if (_hasAccepted || _isDisconnecting) return; 
-    setState(() {
-      _hasAccepted = true;
-      _status = "Connecting...";
-    });
-    
-    _stopAudio(); 
-
-    // ✅ FIX 3: Ensures the socket is fully connected on cold-start before answering
-    if (_socketService.socket == null || !_socketService.socket!.connected) {
-       await _socketService.initSocket();
-       // Give it a brief moment to connect
-       await Future.delayed(const Duration(milliseconds: 1500));
+  Future<void> _waitForAppResumed() async {
+    if (kIsWeb) return;
+    int waitedMs = 0;
+    while (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed &&
+        waitedMs < 2500) {
+      await Future.delayed(const Duration(milliseconds: 100));
+      waitedMs += 100;
+      if (!mounted || _isDisconnecting) return;
     }
+  }
 
-    if (widget.remoteId != null) {
-      _socketService.answerCall(widget.remoteId!, _currentChannel);
+  Future<void> _acceptIncomingCall({bool fromAutoAccept = false}) async {
+    if (!fromAutoAccept && _hasAccepted) return;
+    if (_isDisconnecting) return;
+    try {
+      await _acceptIncomingCallInner(fromAutoAccept: fromAutoAccept);
+    } catch (e) {
+      debugPrint("Accept call error: $e");
+      if (mounted && !_isDisconnecting) {
+        _endCallUI(_callService.lastJoinError ?? "Connection Failed");
+      }
     }
-    
-    int myUid = (widget.currentUserName ?? "Unknown User").hashCode.abs(); 
-    await _callService.joinCall(channelName: _currentChannel, isVideo: widget.isVideoCall, uid: myUid);
-    
-    _socketService.socket?.emit('join_room', _currentChannel);
+  }
 
-    Future.delayed(const Duration(milliseconds: 500), () {
-       _socketService.socket?.emit('call_participant_info', {
-        'channelName': _currentChannel,
-        'uid': myUid,
-        'name': widget.currentUserName ?? "Unknown User",
-        'avatar': widget.currentUserAvatar ?? ""
+  Future<void> _acceptIncomingCallInner({bool fromAutoAccept = false}) async {
+    if (!fromAutoAccept && mounted) {
+      setState(() {
+        _hasAccepted = true;
+        _status = "Connecting...";
       });
-    });
+    }
+
+    _stopAudio();
+
+    // Start waking Socket.IO immediately without blocking Agora join
+    final Future<bool> socketFuture = _ensureSocketConnected();
+
+    // Wait briefly for Activity to reach resumed when answering from status bar/lock screen
+    if (fromAutoAccept) {
+      await _waitForAppResumed();
+      if (!mounted || _isDisconnecting) return;
+    }
+
+    final int myUid = await _resolveMyUid();
+    if (!mounted || _isDisconnecting) return;
+
+    final bool joined = await _callService.joinCall(
+      channelName: _currentChannel,
+      isVideo: widget.isVideoCall,
+      uid: myUid,
+      groupId: widget.groupId,
+    );
+
+    if (!mounted || _isDisconnecting) return;
+    if (!joined) {
+      if (!_callService.lastJoinWasCallEnded &&
+          widget.remoteId != null &&
+          widget.remoteId!.isNotEmpty) {
+        if (_socketService.socket?.connected == true) {
+          _socketService.rejectCall(
+            widget.remoteId!,
+            channelName: _currentChannel,
+            reason: 'failed',
+          );
+        } else {
+          ApiClient().post('/api/calls/decline', {
+            'channelName': _currentChannel,
+            'targetUserId': widget.remoteId,
+            'reason': 'failed',
+          }).catchError((_) => <String, dynamic>{});
+        }
+      }
+      _endCallUI(
+        _callService.lastJoinError ?? "Permission or Connection Failed",
+      );
+      return;
+    }
+
+    if (_callService.localUid != 0) {
+      _myUid = _callService.localUid;
+    }
 
     if (!kIsWeb) {
-      _callService.setAudioRoute(_selectedAudioRoute); 
+      final String callKitUuid = callKitUuidFromChannel(_currentChannel);
+      if (fromAutoAccept) {
+        FlutterCallkitIncoming.setCallConnected(callKitUuid)
+            .catchError((_) {});
+      } else {
+        FlutterCallkitIncoming.endCall(callKitUuid).catchError((_) {});
+      }
+      _callService.setAudioRoute(_selectedAudioRoute);
+    }
+
+    final bool socketReady = await socketFuture;
+    if (!mounted || _isDisconnecting) return;
+
+    if (socketReady) {
+      if (widget.remoteId != null && widget.remoteId!.isNotEmpty) {
+        _socketService.answerCall(widget.remoteId!, _currentChannel);
+      }
+      final bool joinedRoom =
+          await _socketService.joinRoomWithAck(_currentChannel);
+      if (joinedRoom && mounted && !_isDisconnecting) {
+        _socketService.socket?.emit('call_participant_info', {
+          'channelName': _currentChannel,
+          'uid': _myUid,
+          'name': widget.currentUserName ?? "Unknown User",
+          'avatar': widget.currentUserAvatar ?? "",
+        });
+      }
     }
   }
 
@@ -217,7 +416,11 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
     setState(() => _isDisconnecting = true);
 
     if (widget.remoteId != null) {
-      _socketService.endCall(widget.remoteId!, _currentChannel);
+      _socketService.rejectCall(
+        widget.remoteId!,
+        channelName: _currentChannel,
+        reason: 'declined',
+      );
     }
     _endCallUI("Declined");
   }
@@ -226,9 +429,12 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
     if (_isDisconnecting) return;
     setState(() => _isDisconnecting = true);
 
-    if (widget.isGroupCall && widget.targetIds != null && !widget.isIncoming) {
-      for(String target in widget.targetIds!) {
-        _socketService.endCall(target, _currentChannel);
+    if (widget.isGroupCall) {
+      // Only cancel unanswered invites if the initiator hangs up before anyone connects
+      if (!widget.isIncoming && !_isConnected && widget.targetIds != null) {
+        for (final String target in widget.targetIds!) {
+          _socketService.endCall(target, _currentChannel);
+        }
       }
     } else if (widget.remoteId != null) {
       _socketService.endCall(widget.remoteId!, _currentChannel);
@@ -238,26 +444,65 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
 
   void _listenToEvents() {
     _listener = _callService.callEvents.listen((event) {
-      if (!mounted) return;
-      
+      if (!mounted || _hasEndedUI) return;
+
       if (event == CallEvent.volumeChanged) {
-        setState(() {}); 
+        if (widget.isGroupCall && !widget.isVideoCall && _isConnected) {
+          setState(() {});
+        }
+        return;
+      }
+
+      if (event == CallEvent.maxDurationReached) {
+        _endCallUI("Max Call Duration Reached");
+        return;
+      }
+
+      if (event == CallEvent.error) {
+        if (!widget.isGroupCall || !_isConnected) {
+          _endCallUI("Connection Lost");
+        }
+        return;
+      }
+
+      if (event == CallEvent.callEnded) {
+        if (_isMergingCollision) return;
+        if (widget.isGroupCall) {
+          setState(() {
+            _activeGroupUsers = _callService.remoteUids.length;
+            if (_activeGroupUsers == 0) _status = "Waiting for others...";
+          });
+        } else {
+          _endCallUI("Call Ended");
+        }
+        return;
+      }
+
+      if (event == CallEvent.userOffline) {
+        if (widget.isGroupCall) {
+          setState(() {
+            _activeGroupUsers = _callService.remoteUids.length;
+            _status = _activeGroupUsers == 0
+                ? "Waiting for others..."
+                : "Connected ($_activeGroupUsers joined)";
+          });
+        }
         return;
       }
 
       setState(() {
-        if (event == CallEvent.connected || event == CallEvent.userJoined || event == CallEvent.userOffline) {
-          
+        if (event == CallEvent.connected || event == CallEvent.userJoined) {
           if (event == CallEvent.userJoined) {
-             int myUid = (widget.currentUserName ?? "Unknown User").hashCode.abs();
-             Future.delayed(const Duration(milliseconds: 500), () {
-               _socketService.socket?.emit('call_participant_info', {
-                 'channelName': _currentChannel,
-                 'uid': myUid,
-                 'name': widget.currentUserName ?? "Unknown User",
-                 'avatar': widget.currentUserAvatar ?? ""
-               });
-             });
+            Future.delayed(const Duration(milliseconds: 500), () async {
+              if (!mounted || _isDisconnecting) return;
+              final int myUid = await _resolveMyUid();
+              _socketService.socket?.emit('call_participant_info', {
+                'channelName': _currentChannel,
+                'uid': myUid,
+                'name': widget.currentUserName ?? "Unknown User",
+                'avatar': widget.currentUserAvatar ?? "",
+              });
+            });
           }
 
           if (widget.isGroupCall) {
@@ -266,19 +511,12 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
           } else {
             _status = "Connected";
           }
-          
-          if (!_isConnected && event != CallEvent.userOffline) {
+
+          if (!_isConnected) {
             _isConnected = true;
-            _stopAudio(); 
+            _stopAudio();
             _pulseController.stop();
             _startTimer();
-          }
-        } else if (event == CallEvent.callEnded) {
-          if (widget.isGroupCall) {
-            _activeGroupUsers = _callService.remoteUids.length;
-            if (_activeGroupUsers == 0) _status = "Waiting for others...";
-          } else {
-            _endCallUI("Call Ended");
           }
         }
       });
@@ -287,46 +525,98 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
     _socketListener = _socketService.callEvents.listen((event) {
       if (!mounted) return;
       
-      if (event['type'] == 'participant_info' && event['data']['channelName'] == _currentChannel) {
+      final dynamic rawData = event['data'];
+      final Map<String, dynamic> data =
+          rawData is Map ? Map<String, dynamic>.from(rawData) : {};
+
+      if (event['type'] == 'participant_info' &&
+          data['channelName'] == _currentChannel &&
+          data['uid'] is int) {
         setState(() {
-          _participantNames[event['data']['uid']] = event['data']['name'];
-          _participantAvatars[event['data']['uid']] = event['data']['avatar'];
+          _participantNames[data['uid'] as int] =
+              data['name']?.toString() ?? 'Alumni User';
+          _participantAvatars[data['uid'] as int] =
+              data['avatar']?.toString() ?? '';
         });
       }
 
-      if (event['type'] == 'ended' && event['data']['channelName'] == _currentChannel) {
-        if (event['data']['reason'] == "collision_merge") {
-           String existingChannel = event['data']['existingChannel'];
-           
-           _callService.leaveCall(); 
-           
-           setState(() {
-             _currentChannel = existingChannel;
-             _status = "Connecting...";
-             _hasAccepted = true; 
-           });
-           
-           _socketService.answerCall(widget.remoteId!, _currentChannel);
-           int myUid = (widget.currentUserName ?? "Unknown").hashCode.abs();
-           _callService.joinCall(channelName: _currentChannel, isVideo: widget.isVideoCall, uid: myUid);
-           return; 
+      if (event['type'] == 'ended' &&
+          (data['channelName'] == null ||
+              data['channelName'] == _currentChannel)) {
+        if (data['reason'] == "collision_merge" &&
+            data['existingChannel'] != null) {
+          if (_isMergingCollision) return;
+          _isMergingCollision = true;
+          final String existingChannel = data['existingChannel'].toString();
+          () async {
+            try {
+              await _stopAudio();
+              _socketService.socket?.emit('leave_room', _currentChannel);
+              await _callService.leaveCall();
+              if (!mounted || _isDisconnecting) return;
+
+              setState(() {
+                _currentChannel = existingChannel;
+                _status = "Connecting...";
+                _hasAccepted = true;
+              });
+
+              final int myUid = await _resolveMyUid();
+              if (!mounted || _isDisconnecting) return;
+              final bool joined = await _callService.joinCall(
+                channelName: _currentChannel,
+                isVideo: widget.isVideoCall,
+                uid: myUid,
+                groupId: widget.groupId,
+              );
+              if (!mounted || _isDisconnecting) return;
+              if (!joined) {
+                _endCallUI(_callService.lastJoinError ?? "Call Failed");
+                return;
+              }
+              if (_callService.localUid != 0) {
+                _myUid = _callService.localUid;
+              }
+              if (widget.remoteId != null) {
+                _socketService.answerCall(widget.remoteId!, _currentChannel);
+              }
+              final bool joinedRoom =
+                  await _socketService.joinRoomWithAck(_currentChannel);
+              if (joinedRoom && mounted && !_isDisconnecting) {
+                _socketService.socket?.emit('call_participant_info', {
+                  'channelName': _currentChannel,
+                  'uid': _myUid,
+                  'name': widget.currentUserName ?? "Unknown User",
+                  'avatar': widget.currentUserAvatar ?? "",
+                });
+              }
+            } finally {
+              _isMergingCollision = false;
+            }
+          }();
+          return;
         }
 
         String endMessage = "Call Ended";
-        if (event['data']['reason'] == "No Answer") {
+        if (data['reason'] == "No Answer") {
           endMessage = "No answer";
-        } else if (event['data']['reason'] == "user_busy") {
+        } else if (data['reason'] == "user_busy") {
           endMessage = "User is busy";
+        } else if (data['reason'] == "declined") {
+          endMessage = "Call Declined";
         }
 
         if (widget.isGroupCall) {
-           if (widget.isIncoming && !_hasAccepted && event['data']['callerId'] == widget.remoteId) {
-             _endCallUI(endMessage);
-           }
+          if (widget.isIncoming &&
+              !_hasAccepted &&
+              data['callerId'] == widget.remoteId) {
+            _endCallUI(endMessage);
+          }
         } else {
-           _endCallUI(endMessage);
+          _endCallUI(endMessage);
         }
-      } else if (event['type'] == 'answered' && event['data']['channelName'] == _currentChannel) {
+      } else if (event['type'] == 'answered' &&
+          data['channelName'] == _currentChannel) {
         if (!widget.isGroupCall) {
           setState(() => _status = "Connecting Audio...");
         }
@@ -345,46 +635,61 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
   }
 
   void _endCallUI(String message) async {
-    if (!mounted) return;
+    if (!mounted || _hasEndedUI) return;
+    _hasEndedUI = true;
     setState(() {
       _status = message;
-      _isDisconnecting = true; 
+      _isDisconnecting = true;
     });
-    
-    _stopAudio(); 
+
+    _socketService.socket?.emit('leave_room', _currentChannel);
+    await _stopAudio();
     _stopTimer();
     _pulseController.stop();
-    _callService.leaveCall();
-    
+    await _callService.leaveCall();
+
     if (!kIsWeb) {
-      await FlutterCallkitIncoming.endAllCalls();
+      await FlutterCallkitIncoming.endCall(
+        callKitUuidFromChannel(_currentChannel),
+      ).catchError((_) {});
     }
-    
+
     Future.delayed(const Duration(seconds: 1), () {
-      if (mounted && Navigator.canPop(context)) Navigator.pop(context);
+      if (!mounted) return;
+      if (Navigator.canPop(context)) {
+        Navigator.pop(context);
+      } else {
+        context.go('/home');
+      }
     });
   }
 
   void _startTimer() {
     if (_callTimer != null && _callTimer!.isActive) return;
+    _callService.isRinging = false;
     _callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (mounted) {
-        setState(() => _callDuration += const Duration(seconds: 1));
-        
-        if (_callDuration.inSeconds % 10 == 0) {
-          _socketService.sendCallHeartbeat(_currentChannel);
-        }
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final next = _callDurationNotifier.value + const Duration(seconds: 1);
+      _callDurationNotifier.value = next;
+
+      if (next.inSeconds % 10 == 0) {
+        _socketService.sendCallHeartbeat(_currentChannel);
       }
     });
   }
 
   void _stopTimer() => _callTimer?.cancel();
 
-  String get _formattedDuration {
+  String _formatCallDuration(Duration d) {
     String twoDigits(int n) => n.toString().padLeft(2, "0");
-    String minutes = twoDigits(_callDuration.inMinutes.remainder(60));
-    String seconds = twoDigits(_callDuration.inSeconds.remainder(60));
-    return _callDuration.inHours > 0 ? "${twoDigits(_callDuration.inHours)}:$minutes:$seconds" : "$minutes:$seconds";
+    String minutes = twoDigits(d.inMinutes.remainder(60));
+    String seconds = twoDigits(d.inSeconds.remainder(60));
+    return d.inHours > 0
+        ? "${twoDigits(d.inHours)}:$minutes:$seconds"
+        : "$minutes:$seconds";
   }
 
   Future<void> _showDeviceSelectorDialog() async {
@@ -443,25 +748,55 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
-    WakelockPlus.disable();
-    _stopAudio(); 
+    if (!_isDisconnecting) {
+      _isDisconnecting = true;
+      _socketService.socket?.emit('leave_room', _currentChannel);
+      if (widget.isGroupCall) {
+        if (!widget.isIncoming && !_isConnected && widget.targetIds != null) {
+          for (final String target in widget.targetIds!) {
+            _socketService.endCall(target, _currentChannel);
+          }
+        }
+      } else if (widget.remoteId != null) {
+        _socketService.endCall(widget.remoteId!, _currentChannel);
+      }
+      _callService.leaveCall();
+      if (!kIsWeb) {
+        FlutterCallkitIncoming.endCall(
+          callKitUuidFromChannel(_currentChannel),
+        ).catchError((_) {});
+      }
+    }
+    _callService.isRinging = false;
+    _setAndroidCallWindowFlags(false);
+    WakelockPlus.disable().catchError((_) {});
+    _isDialing = false;
     _audioPlayer.dispose();
     _listener?.cancel();
     _socketListener?.cancel();
     _userStatusSub?.cancel();
     _stopTimer();
+    _callDurationNotifier.dispose();
     _pulseController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: widget.isGroupCall ? const Color(0xFF121B22) : Colors.black,
-      body: SafeArea(
-        child: (widget.isGroupCall && _isConnected) 
-            ? _buildWhatsAppGroupUI() 
-            : _buildStandardOneOnOneUI(), 
+    return PopScope(
+      canPop: _isDisconnecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _endCall();
+      },
+      child: Scaffold(
+        backgroundColor:
+            widget.isGroupCall ? const Color(0xFF121B22) : Colors.black,
+        body: SafeArea(
+          child: (widget.isGroupCall && !widget.isVideoCall && _isConnected)
+              ? _buildWhatsAppGroupUI()
+              : _buildStandardOneOnOneUI(),
+        ),
       ),
     );
   }
@@ -482,40 +817,29 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: const BoxDecoration(color: Color(0xFF1F2C34), shape: BoxShape.circle),
-            child: const Icon(Icons.close_fullscreen, color: Colors.white, size: 20),
-          ),
-          
-          Column(
-            children: [
-              Text(
-                widget.remoteName.toUpperCase(),
-                style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _formattedDuration,
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-            ],
-          ),
-
-          GestureDetector(
-            onTap: () {
-              final link = "https://asconalumni.org/join-call?channel=${widget.channelName}";
-              Clipboard.setData(ClipboardData(text: link));
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text("Call link copied to clipboard!"), backgroundColor: Colors.green)
-              );
-            },
-            child: Container(
-              padding: const EdgeInsets.all(10),
-              decoration: const BoxDecoration(color: Color(0xFF1F2C34), shape: BoxShape.circle),
-              child: const Icon(Icons.person_add, color: Colors.white, size: 20),
+          Expanded(
+            child: Column(
+              children: [
+                Text(
+                  widget.remoteName.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                ValueListenableBuilder<Duration>(
+                  valueListenable: _callDurationNotifier,
+                  builder: (_, duration, __) => Text(
+                    _formatCallDuration(duration),
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -568,7 +892,7 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
         boxShadow: [
           if (isSpeaking) 
             BoxShadow(
-              color: activeColor.withOpacity(0.6),
+              color: activeColor.withValues(alpha: 0.6),
               blurRadius: 15,
               spreadRadius: 2,
             )
@@ -583,8 +907,21 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
               CircleAvatar(
                 radius: 35,
                 backgroundColor: Colors.grey[800],
-                backgroundImage: (avatarUrl != null && avatarUrl.isNotEmpty && !avatarUrl.contains('profile/picture')) ? NetworkImage(avatarUrl) : null,
-                child: (avatarUrl == null || avatarUrl.isEmpty || avatarUrl.contains('profile/picture')) ? const Icon(Icons.person, color: Colors.white54, size: 35) : null,
+                backgroundImage: (avatarUrl != null &&
+                        avatarUrl.startsWith('http') &&
+                        !avatarUrl.contains('profile/picture'))
+                    ? NetworkImage(avatarUrl)
+                    : null,
+                onBackgroundImageError: (avatarUrl != null &&
+                        avatarUrl.startsWith('http') &&
+                        !avatarUrl.contains('profile/picture'))
+                    ? (_, __) {}
+                    : null,
+                child: (avatarUrl == null ||
+                        !avatarUrl.startsWith('http') ||
+                        avatarUrl.contains('profile/picture'))
+                    ? const Icon(Icons.person, color: Colors.white54, size: 35)
+                    : null,
               ),
               const SizedBox(height: 12),
               Text(
@@ -620,26 +957,37 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
         color: Color(0xFF121B22),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
-          _buildWhatsAppBtn(Icons.more_horiz, Colors.white12, Colors.white, () {}),
-          _buildWhatsAppBtn(_isVideoOff ? Icons.videocam_off : Icons.videocam, Colors.white, Colors.black, () {
-            setState(() => _isVideoOff = !_isVideoOff);
-            _callService.toggleVideo(_isVideoOff);
-          }),
-          _buildWhatsAppBtn(_selectedAudioRoute == 'Speaker' ? Icons.volume_up : Icons.hearing, Colors.white, Colors.black, () {
-             if (kIsWeb || defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.linux || defaultTargetPlatform == TargetPlatform.macOS) {
-               _showDeviceSelectorDialog();
-             } else {
-               _callService.setAudioRoute(_selectedAudioRoute == 'Speaker' ? 'Earpiece' : 'Speaker');
-               setState(() => _selectedAudioRoute = _selectedAudioRoute == 'Speaker' ? 'Earpiece' : 'Speaker');
-             }
-          }),
-          _buildWhatsAppBtn(_isMuted ? Icons.mic_off : Icons.mic, Colors.white, Colors.black, () {
-             setState(() => _isMuted = !_isMuted);
-             _callService.toggleMute(_isMuted);
-          }),
-          _buildWhatsAppBtn(Icons.call_end, Colors.redAccent, Colors.white, _endCall),
+          _buildWhatsAppBtn(
+            _selectedAudioRoute == 'Speaker' ? Icons.volume_up : Icons.hearing,
+            Colors.white,
+            Colors.black,
+            () {
+              if (kIsWeb ||
+                  defaultTargetPlatform == TargetPlatform.windows ||
+                  defaultTargetPlatform == TargetPlatform.linux ||
+                  defaultTargetPlatform == TargetPlatform.macOS) {
+                _showDeviceSelectorDialog();
+              } else {
+                final nextRoute =
+                    _selectedAudioRoute == 'Speaker' ? 'Earpiece' : 'Speaker';
+                _callService.setAudioRoute(nextRoute);
+                setState(() => _selectedAudioRoute = nextRoute);
+              }
+            },
+          ),
+          _buildWhatsAppBtn(
+            _isMuted ? Icons.mic_off : Icons.mic,
+            Colors.white,
+            Colors.black,
+            () {
+              setState(() => _isMuted = !_isMuted);
+              _callService.toggleMute(_isMuted);
+            },
+          ),
+          _buildWhatsAppBtn(
+              Icons.call_end, Colors.redAccent, Colors.white, _endCall),
         ],
       ),
     );
@@ -693,17 +1041,37 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
             if (!widget.isVideoCall || !_isConnected)
               Text(
                 widget.remoteName,
-                style: GoogleFonts.lato(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold, shadows: [const Shadow(color: Colors.black, blurRadius: 10)]),
+                style: AppFonts.text(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold, shadows: [const Shadow(color: Colors.black, blurRadius: 10)]),
                 textAlign: TextAlign.center,
               ),
             
             const SizedBox(height: 12),
             
             if (!widget.isVideoCall || !_isConnected || widget.isGroupCall)
-              Text(
-                _isConnected ? _formattedDuration : _status,
-                style: GoogleFonts.lato(color: Colors.white70, fontSize: _isConnected ? 20 : 16, shadows: [const Shadow(color: Colors.black, blurRadius: 10)]),
-              ),
+              _isConnected
+                  ? ValueListenableBuilder<Duration>(
+                      valueListenable: _callDurationNotifier,
+                      builder: (_, duration, __) => Text(
+                        _formatCallDuration(duration),
+                        style: AppFonts.text(
+                          color: Colors.white70,
+                          fontSize: 20,
+                          shadows: [
+                            const Shadow(color: Colors.black, blurRadius: 10),
+                          ],
+                        ),
+                      ),
+                    )
+                  : Text(
+                      _status,
+                      style: AppFonts.text(
+                        color: Colors.white70,
+                        fontSize: 16,
+                        shadows: [
+                          const Shadow(color: Colors.black, blurRadius: 10),
+                        ],
+                      ),
+                    ),
 
             const Spacer(flex: 3),
             
@@ -768,34 +1136,70 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
           ],
         ),
 
-        if (widget.isVideoCall && _isConnected && !_isVideoOff)
-           Positioned(
-             right: 16,
-             top: 20,
-             child: Container(
-               width: 110, height: 160,
-               decoration: BoxDecoration(
-                 color: Colors.black,
-                 borderRadius: BorderRadius.circular(16),
-                 border: Border.all(color: Colors.white24, width: 2),
-                 boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.3), blurRadius: 10)]
-               ),
-               child: ClipRRect(
-                 borderRadius: BorderRadius.circular(14),
-                 child: AgoraVideoView(
-                   controller: VideoViewController(
-                     rtcEngine: _callService.engine,
-                     canvas: const VideoCanvas(uid: 0), 
-                   ),
-                 ),
-               ),
-             ),
-           )
+        if (widget.isVideoCall && _isConnected && !widget.isGroupCall)
+          Positioned(
+            left: 16,
+            top: 20,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: ValueListenableBuilder<Duration>(
+                valueListenable: _callDurationNotifier,
+                builder: (_, duration, __) => Text(
+                  _formatCallDuration(duration),
+                  style: AppFonts.text(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+        if (widget.isVideoCall &&
+            _isConnected &&
+            !_isVideoOff &&
+            _callService.isInitialized)
+          Positioned(
+            right: 16,
+            top: 20,
+            child: Container(
+              width: 110,
+              height: 160,
+              decoration: BoxDecoration(
+                color: Colors.black,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white24, width: 2),
+                boxShadow: [
+                  BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.3),
+                      blurRadius: 10)
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: AgoraVideoView(
+                  controller: VideoViewController(
+                    rtcEngine: _callService.engine,
+                    canvas: const VideoCanvas(uid: 0),
+                  ),
+                ),
+              ),
+            ),
+          )
       ],
     );
   }
 
   Widget _buildVideoGrid() {
+    if (!_callService.isInitialized) {
+      return const Center(
+          child: CircularProgressIndicator(color: Colors.white));
+    }
     List<int> uids = _callService.remoteUids.toList();
 
     if (uids.isEmpty) {
@@ -835,12 +1239,23 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildPulsingAvatar() {
-    final bool hasValidAvatar = widget.remoteAvatar != null && widget.remoteAvatar!.isNotEmpty;
+    final bool hasValidAvatar = widget.remoteAvatar != null &&
+        widget.remoteAvatar!.startsWith('http') &&
+        !widget.remoteAvatar!.contains('default-user');
     Widget avatar = CircleAvatar(
       radius: 65,
       backgroundColor: Colors.white24,
-      backgroundImage: hasValidAvatar ? NetworkImage(widget.remoteAvatar!) : null,
-      child: !hasValidAvatar ? Text(widget.remoteName.isNotEmpty ? widget.remoteName[0].toUpperCase() : "?", style: const TextStyle(fontSize: 48, color: Colors.white)) : null,
+      backgroundImage:
+          hasValidAvatar ? NetworkImage(widget.remoteAvatar!) : null,
+      onBackgroundImageError: hasValidAvatar ? (_, __) {} : null,
+      child: !hasValidAvatar
+          ? Text(
+              widget.remoteName.isNotEmpty
+                  ? widget.remoteName[0].toUpperCase()
+                  : "?",
+              style: const TextStyle(fontSize: 48, color: Colors.white),
+            )
+          : null,
     );
     if (_isConnected) return avatar;
 
@@ -849,7 +1264,7 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
       children: [
         ScaleTransition(
           scale: Tween(begin: 1.0, end: 1.3).animate(CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut)),
-          child: Container(width: 130, height: 130, decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white.withOpacity(0.1))),
+          child: Container(width: 130, height: 130, decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white.withValues(alpha: 0.1))),
         ),
         avatar,
       ],
@@ -861,7 +1276,7 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.all(24),
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle, boxShadow: [BoxShadow(color: color.withOpacity(0.5), blurRadius: 15)]),
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle, boxShadow: [BoxShadow(color: color.withValues(alpha: 0.5), blurRadius: 15)]),
         child: Icon(icon, color: Colors.white, size: 36),
       ),
     );
@@ -874,7 +1289,7 @@ class _CallScreenState extends State<CallScreen> with TickerProviderStateMixin {
         Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
-            color: isActive ? Colors.white : Colors.white.withOpacity(0.1),
+            color: isActive ? Colors.white : Colors.white.withValues(alpha: 0.1),
             shape: BoxShape.circle,
             border: Border.all(color: Colors.white24),
           ),

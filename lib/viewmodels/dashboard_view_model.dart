@@ -16,10 +16,10 @@ class DashboardState {
   final List<dynamic> events;
   final List<dynamic> programmes;
   final List<dynamic> topAlumni;
+  final List<dynamic> birthdays;
   final String profileImage;
   final String programme;
   final String year;
-  final String alumniID;
   final String firstName;
   final String fullName;
   final double profileCompletionPercent;
@@ -31,10 +31,10 @@ class DashboardState {
     this.events = const [],
     this.programmes = const [],
     this.topAlumni = const [],
+    this.birthdays = const [],
     this.profileImage = "",
     this.programme = "Member",
     this.year = "....",
-    this.alumniID = "PENDING",
     this.firstName = "Alumni",
     this.fullName = "Alumni",
     this.profileCompletionPercent = 0.0,
@@ -44,13 +44,14 @@ class DashboardState {
   DashboardState copyWith({
     bool? isLoading,
     String? errorMessage,
+    bool clearError = false,
     List<dynamic>? events,
     List<dynamic>? programmes,
     List<dynamic>? topAlumni,
+    List<dynamic>? birthdays,
     String? profileImage,
     String? programme,
     String? year,
-    String? alumniID,
     String? firstName,
     String? fullName,
     double? profileCompletionPercent,
@@ -58,14 +59,14 @@ class DashboardState {
   }) {
     return DashboardState(
       isLoading: isLoading ?? this.isLoading,
-      errorMessage: errorMessage,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       events: events ?? this.events,
       programmes: programmes ?? this.programmes,
       topAlumni: topAlumni ?? this.topAlumni,
+      birthdays: birthdays ?? this.birthdays,
       profileImage: profileImage ?? this.profileImage,
       programme: programme ?? this.programme,
       year: year ?? this.year,
-      alumniID: alumniID ?? this.alumniID,
       firstName: firstName ?? this.firstName,
       fullName: fullName ?? this.fullName,
       profileCompletionPercent: profileCompletionPercent ?? this.profileCompletionPercent,
@@ -80,7 +81,10 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
   final SocketService _socket = SocketService(); // ✅ Inject Socket Service
   
   StreamSubscription? _statusSubscription; // ✅ Add subscription to prevent memory leaks
-  final Box _cacheBox = Hive.box('ascon_cache');
+  Future<void>? _loadInFlight;
+  bool _pendingRefresh = false;
+  Box? get _cacheBox =>
+      Hive.isBoxOpen('ascon_cache') ? Hive.box('ascon_cache') : null;
 
   DashboardNotifier() : super(const DashboardState()) {
     loadData();
@@ -96,41 +100,55 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
   // ✅ ACTIVE PRESENCE SYNC: Automatically refreshes the UI online dots whenever backend broadcasts.
   void _setupPresenceListener() {
     _statusSubscription = _socket.userStatusStream.listen((data) {
-      if (!mounted) return;
-      
+      if (!mounted || data['userId'] == null) return;
+
       final String userId = data['userId'].toString();
       final bool isOnline = data['isOnline'] == true;
       final dynamic lastSeen = data['lastSeen'];
 
-      // Function to map over the existing list and update the specific user's status
-      Map<String, dynamic> updateItem(dynamic item) {
-        final Map<String, dynamic> map = item is Map ? Map<String, dynamic>.from(item) : {};
+      bool changed = false;
+      final updatedTopAlumni = state.topAlumni.map((item) {
+        final Map<String, dynamic> map =
+            item is Map ? Map<String, dynamic>.from(item) : {};
         final String uid = (map['userId'] ?? map['_id'] ?? '').toString();
-        
-        if (uid == userId) {
+
+        if (uid == userId &&
+            (map['isOnline'] != isOnline ||
+                (lastSeen != null && map['lastSeen'] != lastSeen))) {
+          changed = true;
           map['isOnline'] = isOnline;
           if (lastSeen != null) map['lastSeen'] = lastSeen;
         }
         return map;
+      }).toList();
+
+      if (changed) {
+        state = state.copyWith(topAlumni: updatedTopAlumni);
       }
-
-      // Apply the update to the topAlumni list
-      final updatedTopAlumni = state.topAlumni.map(updateItem).toList();
-
-      // Trigger a state update which will automatically rebuild the UI
-      state = state.copyWith(
-        topAlumni: updatedTopAlumni,
-      );
     });
   }
 
   Future<void> loadData({bool isRefresh = false}) async {
+    if (_loadInFlight != null) {
+      if (isRefresh) _pendingRefresh = true;
+      await _loadInFlight;
+      if (_pendingRefresh && mounted) {
+        _pendingRefresh = false;
+        return loadData(isRefresh: true);
+      }
+      return;
+    }
+    _loadInFlight = _performLoadData(isRefresh: isRefresh)
+        .whenComplete(() => _loadInFlight = null);
+    return _loadInFlight!;
+  }
+
+  Future<void> _performLoadData({bool isRefresh = false}) async {
     const String cacheKey = 'dashboard_data_cache';
     final prefs = await SharedPreferences.getInstance();
     
     if (!mounted) return;
 
-    String localAlumniID = prefs.getString('alumni_id') ?? "PENDING";
     String cachedName = prefs.getString('user_name') ?? state.fullName;
 
     Map<String, dynamic>? userMap;
@@ -139,37 +157,56 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
     } catch (_) {}
     if (!mounted) return;
 
-    String localProgramme = userMap?['programmeTitle']?.toString() ?? "Member";
-    if (localProgramme.trim().isEmpty) localProgramme = "Member";
+    final String rawLocalProg =
+        (userMap?['programmeTitle'] ?? '').toString().trim();
+    final String customLocalProg =
+        (userMap?['customProgramme'] ?? '').toString().trim();
+    String localProgramme =
+        (rawLocalProg == 'Other' && customLocalProg.isNotEmpty)
+            ? customLocalProg
+            : rawLocalProg;
+    if (localProgramme.isEmpty) localProgramme = "Member";
 
     if (!isRefresh) {
-      final String? cachedDataStr = _cacheBox.get(cacheKey);
+      final String? cachedDataStr = _cacheBox?.get(cacheKey);
       if (cachedDataStr != null) {
         try {
           final Map<String, dynamic> cachedData = jsonDecode(cachedDataStr);
+          final List<dynamic> safeTopAlumni =
+              ((cachedData['topAlumni'] as List?) ?? []).map((u) {
+            if (u is Map) {
+              return {...Map<String, dynamic>.from(u), 'isOnline': false};
+            }
+            return u;
+          }).toList();
           state = state.copyWith(
             isLoading: false,
-            errorMessage: null,
+            clearError: true,
             fullName: cachedName,
             firstName: cachedName.split(" ")[0],
-            alumniID: localAlumniID,
             events: cachedData['events'] ?? [],
             programmes: cachedData['programmes'] ?? [],
-            topAlumni: cachedData['topAlumni'] ?? [],
+            topAlumni: safeTopAlumni,
             profileImage: cachedData['profileImage'] ?? "",
-            programme: cachedData['programme'] ?? localProgramme, 
+            programme: cachedData['programme'] ?? localProgramme,
             year: cachedData['year'] ?? "....",
-            profileCompletionPercent: (cachedData['profileCompletionPercent'] ?? 0.0).toDouble(),
+            profileCompletionPercent:
+                (cachedData['profileCompletionPercent'] ?? 0.0).toDouble(),
             isProfileComplete: cachedData['isProfileComplete'] ?? false,
           );
         } catch (e) {
           debugPrint("Dashboard Cache read error: $e");
         }
       } else {
-        state = state.copyWith(isLoading: true, errorMessage: null, fullName: cachedName, alumniID: localAlumniID, programme: localProgramme);
+        state = state.copyWith(
+          isLoading: true,
+          clearError: true,
+          fullName: cachedName,
+          programme: localProgramme,
+        );
       }
     } else {
-      state = state.copyWith(fullName: cachedName, errorMessage: null);
+      state = state.copyWith(fullName: cachedName, clearError: true);
     }
 
     final connectivityResult = await (Connectivity().checkConnectivity());
@@ -184,25 +221,48 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
       final String? myId = await _authService.currentUserId;
       if (!mounted) return;
 
-      final results = await Future.wait([
-        _dataService.fetchEvents().catchError((e) => <dynamic>[]),
-        _authService.getProgrammes().catchError((e) => <dynamic>[]),
-        _dataService.fetchProfile().catchError((e) => null),
-        _dataService.fetchDirectory(query: "").catchError((e) => <dynamic>[]),
+      Future<T?> safeFetch<T>(Future<T> future) async {
+        try {
+          return await future;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      final results = await Future.wait<dynamic>([
+        safeFetch(_dataService.fetchEvents()),
+        safeFetch(_authService.getProgrammes(throwOnError: true)),
+        safeFetch(_dataService.fetchProfile()),
+        safeFetch(_dataService.fetchDirectory(query: "", throwOnError: true)),
       ]).timeout(const Duration(seconds: 25));
-      
+
       if (!mounted) return;
 
-      // ✅ FIX: Explicitly cast to Iterable before using List.from
-      var fetchedEvents = results[0] is Iterable ? List.from(results[0] as Iterable) : <dynamic>[];
+      if (results.every((r) => r == null)) {
+        state = state.copyWith(
+          isLoading: false,
+          errorMessage:
+              "Unable to reach server. Showing cached data if available.",
+        );
+        return;
+      }
+
+      var fetchedEvents = results[0] is Iterable
+          ? List.from(results[0] as Iterable)
+          : List.from(state.events);
       fetchedEvents.sort((a, b) {
-        final idA = (a is Map) ? (a['_id'] ?? a['id'] ?? '').toString() : '';
-        final idB = (b is Map) ? (b['_id'] ?? b['id'] ?? '').toString() : '';
-        return idB.compareTo(idA);
+        final dateA = DateTime.tryParse(
+                (a is Map ? a['date'] : '')?.toString() ?? '') ??
+            DateTime(2000);
+        final dateB = DateTime.tryParse(
+                (b is Map ? b['date'] : '')?.toString() ?? '') ??
+            DateTime(2000);
+        return dateB.compareTo(dateA);
       });
 
-      // ✅ FIX: Explicitly cast to Iterable
-      var fetchedProgrammes = results[1] is Iterable ? List.from(results[1] as Iterable) : <dynamic>[];
+      var fetchedProgrammes = results[1] is Iterable
+          ? List.from(results[1] as Iterable)
+          : List.from(state.programmes);
       fetchedProgrammes.sort((a, b) {
         final idA = (a is Map) ? (a['_id'] ?? a['id'] ?? '').toString() : '';
         final idB = (b is Map) ? (b['_id'] ?? b['id'] ?? '').toString() : '';
@@ -212,45 +272,56 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
       String profileImage = state.profileImage;
       String programme = state.programme;
       String year = state.year;
-      String fullName = cachedName; 
-      String firstName = fullName.split(" ").isNotEmpty ? fullName.split(" ")[0] : "Alumni"; 
-      String alumniID = localAlumniID;
+      String fullName = cachedName;
+      String firstName = fullName.split(" ").isNotEmpty ? fullName.split(" ")[0] : "Alumni";
       double profileCompletionPercent = state.profileCompletionPercent;
       bool isProfileComplete = state.isProfileComplete;
 
       final profile = results[2] is Map ? results[2] as Map<dynamic, dynamic> : null;
       
       if (profile != null) {
-        profileImage = profile['profilePicture']?.toString() ?? state.profileImage;
-        String incomingProgramme = profile['programmeTitle']?.toString() ?? "";
-        programme = incomingProgramme.isNotEmpty ? incomingProgramme : state.programme;
+        profileImage =
+            profile['profilePicture']?.toString() ?? state.profileImage;
+        final String rawProg =
+            profile['programmeTitle']?.toString().trim() ?? "";
+        final String customProg =
+            profile['customProgramme']?.toString().trim() ?? "";
+        final String resolvedProgramme =
+            (rawProg == "Other" && customProg.isNotEmpty)
+                ? customProg
+                : rawProg;
+        programme =
+            resolvedProgramme.isNotEmpty ? resolvedProgramme : state.programme;
         year = profile['yearOfAttendance']?.toString() ?? state.year;
-        
-        if (profile['fullName'] != null && profile['fullName'].toString().trim().isNotEmpty) {
+
+        if (profile['fullName'] != null &&
+            profile['fullName'].toString().trim().isNotEmpty) {
           fullName = profile['fullName'].toString();
           firstName = fullName.split(" ")[0];
-          prefs.setString('user_name', fullName); 
+          await prefs.setString('user_name', fullName);
         }
 
         String? apiId = profile['alumniId']?.toString();
         if (apiId != null && apiId.isNotEmpty && apiId != "PENDING") {
-          alumniID = apiId;
           await prefs.setString('alumni_id', apiId);
         }
 
         var rawPercent = profile['profileCompletionPercent'];
         if (rawPercent != null) {
-          if (rawPercent is num) profileCompletionPercent = rawPercent.toDouble();
-          else if (rawPercent is String) profileCompletionPercent = double.tryParse(rawPercent) ?? 0.0;
+          if (rawPercent is num) {
+            profileCompletionPercent = rawPercent.toDouble();
+          } else if (rawPercent is String) profileCompletionPercent = double.tryParse(rawPercent) ?? 0.0;
         }
         
         var rawIsComplete = profile['isProfileComplete'];
-        if (rawIsComplete is bool) isProfileComplete = rawIsComplete;
-        else if (rawIsComplete is String) isProfileComplete = rawIsComplete.toLowerCase() == 'true';
+        if (rawIsComplete is bool) {
+          isProfileComplete = rawIsComplete;
+        } else if (rawIsComplete is String) isProfileComplete = rawIsComplete.toLowerCase() == 'true';
       }
 
-      // ✅ FIX: Explicitly cast to Iterable
-      var fetchedAlumni = results[3] is Iterable ? List.from(results[3] as Iterable) : <dynamic>[];
+      var fetchedAlumni = results[3] is Iterable
+          ? List.from(results[3] as Iterable)
+          : List.from(state.topAlumni);
       if (myId != null) {
         fetchedAlumni.removeWhere((user) {
           if (user is! Map) return false;
@@ -258,10 +329,17 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
         });
       }
       
-      if (state.topAlumni.isEmpty || isRefresh) fetchedAlumni.shuffle();
-      final topAlumni = fetchedAlumni.take(20).toList(); 
+      final onlinePeers =
+          fetchedAlumni.where((u) => u is Map && u['isOnline'] == true).toList();
+      final offlinePeers =
+          fetchedAlumni.where((u) => u is! Map || u['isOnline'] != true).toList();
+      if (state.topAlumni.isEmpty || isRefresh) {
+        onlinePeers.shuffle();
+        offlinePeers.shuffle();
+      }
+      final topAlumni = [...onlinePeers, ...offlinePeers].take(20).toList(); 
 
-      await _cacheBox.put(cacheKey, jsonEncode({
+      await _cacheBox?.put(cacheKey, jsonEncode({
         'events': fetchedEvents,
         'programmes': fetchedProgrammes,
         'topAlumni': topAlumni,
@@ -276,14 +354,13 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
 
       state = state.copyWith(
         isLoading: false,
-        errorMessage: null, 
+        clearError: true,
         events: fetchedEvents,
         programmes: fetchedProgrammes,
         topAlumni: topAlumni,
         profileImage: profileImage,
         programme: programme,
         year: year,
-        alumniID: alumniID,
         firstName: firstName,
         fullName: fullName,
         profileCompletionPercent: profileCompletionPercent,
@@ -305,6 +382,7 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
   }
 }
 
-final dashboardProvider = StateNotifierProvider.autoDispose<DashboardNotifier, DashboardState>((ref) {
+final dashboardProvider =
+    StateNotifierProvider<DashboardNotifier, DashboardState>((ref) {
   return DashboardNotifier();
 });

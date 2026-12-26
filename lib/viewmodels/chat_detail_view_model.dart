@@ -1,8 +1,9 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:io';
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -106,16 +107,17 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
   final AuthService _auth = AuthService();
   final SocketService _socket = SocketService();
   
-  final Box _cacheBox = Hive.box('ascon_cache');
+  Box? get _cacheBox =>
+      Hive.isBoxOpen('ascon_cache') ? Hive.box('ascon_cache') : null;
 
   final String receiverId;
   final bool isGroup;
   final String? groupId;
 
-  Timer? _statusHeartbeat;
-  Timer? _typingExpiryTimer; 
+  Timer? _typingExpiryTimer;
   StreamSubscription? _statusSubscription;
-  StreamSubscription? _messageStatusSubscription; 
+  StreamSubscription? _messageStatusSubscription;
+  StreamSubscription? _socketReadySub; 
 
   ChatDetailNotifier({
     required this.receiverId, 
@@ -134,36 +136,42 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
 
   @override
   void dispose() {
-    _statusHeartbeat?.cancel();
     _typingExpiryTimer?.cancel();
     _statusSubscription?.cancel();
-    _messageStatusSubscription?.cancel(); 
+    _messageStatusSubscription?.cancel();
+    _socketReadySub?.cancel();
     sendStopTyping();
-    
-    if (isGroup && groupId != null) {
-      _socket.socket?.emit('leave_room', groupId);
-    }
+
+    // Never emit leave_room for groupId — SocketService keeps group rooms joined globally for badges/polls
     if (state.conversationId != null) {
       _socket.socket?.emit('leave_room', state.conversationId);
     }
-    
-    // ✅ FIX: Named tear-offs to prevent globally disabling socket events
-    _socket.socket?.off('connect', _onConnect);
-    _socket.socket?.off('reconnect', _onReconnect);
-    _socket.socket?.off('new_message', _onNewMessage);
-    _socket.socket?.off('message_reaction_update', _onMessageReactionUpdate); 
-    _socket.socket?.off('typing_start', _onTypingStart);
-    _socket.socket?.off('typing_stop', _onTypingStop);
-    _socket.socket?.off('messages_deleted_bulk', _onMessagesDeletedBulk);
-    _socket.socket?.off('removed_from_group', _onRemovedFromGroup);
-    
+
+    _detachDirectSocketListeners();
     super.dispose();
+  }
+
+  void _detachDirectSocketListeners() {
+    final socket = _socket.socket;
+    if (socket == null) return;
+    socket.off('connect', _onConnect);
+    socket.off('reconnect', _onReconnect);
+    socket.off('new_message', _onNewMessage);
+    socket.off('message_reaction_update', _onMessageReactionUpdate);
+    socket.off('message_edited', _onMessageEdited);
+    socket.off('typing_start', _onTypingStart);
+    socket.off('typing_stop', _onTypingStop);
+    socket.off('messages_deleted_bulk', _onMessagesDeletedBulk);
+    socket.off('removed_from_group', _onRemovedFromGroup);
   }
 
   Future<void> _init() async {
     final myId = await _auth.currentUserId ?? "";
     if (!mounted) return;
     state = state.copyWith(myUserId: myId);
+
+    // Attach listeners BEFORE initial HTTP fetches so live events during load aren't dropped
+    _setupSocketListeners();
 
     if (isGroup && groupId != null) {
       _socket.socket?.emit('join_room', groupId);
@@ -182,11 +190,33 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
         await _findOrCreateConversation();
       } catch (e) {
         debugPrint("Initial chat check failed: $e");
-        if(mounted) state = state.copyWith(isLoading: false); 
+        if (mounted) state = state.copyWith(isLoading: false);
       }
     }
+  }
 
-    if (mounted) _setupSocketListeners();
+  static final RegExp _objectIdRegex = RegExp(r'^[0-9a-fA-F]{24}$');
+
+  void _saveThreadCache(List<ChatMessage> messages) {
+    final convId = state.conversationId;
+    if (convId == null || convId.isEmpty) return;
+    try {
+      // Cache up to the latest 40 persisted server messages
+      final serverMessages = messages
+          .where((m) =>
+              m.status != MessageStatus.sending &&
+              m.status != MessageStatus.error)
+          .toList();
+      final tail = serverMessages.length > 40
+          ? serverMessages.sublist(serverMessages.length - 40)
+          : serverMessages;
+      _cacheBox?.put(
+        'chat_thread_$convId',
+        jsonEncode(tail.map((m) => m.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint("Chat cache save error: $e");
+    }
   }
 
   Future<void> _fetchGroupAdmins() async {
@@ -194,12 +224,17 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
     try {
       final result = await _api.get('/api/groups/$groupId/info');
       if (!mounted) return;
-      
+
       if (result['success'] == true) {
-        final data = result['data']; 
-        final List<dynamic> admins = (data is Map && data.containsKey('data')) ? data['data']['admins'] : data['admins'] ?? [];
+        final data = result['data'];
+        final dynamic inner =
+            (data is Map && data['data'] is Map) ? data['data'] : data;
+        final List<dynamic> admins =
+            (inner is Map && inner['admins'] is List) ? inner['admins'] : [];
         if (mounted) {
-          state = state.copyWith(groupAdminIds: admins.map((e) => e.toString()).toList());
+          state = state.copyWith(
+            groupAdminIds: admins.map((e) => e.toString()).toList(),
+          );
         }
       }
     } catch (e) {
@@ -235,7 +270,7 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
         if (newId != null && mounted) {
           state = state.copyWith(conversationId: newId.toString());
           _socket.socket?.emit('join_room', newId.toString());
-          loadMessages(initial: true);
+          await loadMessages(initial: true);
           return newId.toString();
         }
       }
@@ -260,7 +295,7 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
     final String cacheKey = 'chat_thread_${state.conversationId}';
 
     if (initial) {
-      final String? cachedThread = _cacheBox.get(cacheKey);
+      final String? cachedThread = _cacheBox?.get(cacheKey);
       if (cachedThread != null) {
         try {
           final List<dynamic> rawList = jsonDecode(cachedThread);
@@ -299,20 +334,57 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
         final rawList = (body is Map && body.containsKey('data')) ? body['data'] : body;
 
         if (rawList is List) {
-          await _cacheBox.put(cacheKey, jsonEncode(rawList));
+          await _cacheBox?.put(cacheKey, jsonEncode(rawList));
 
-          final newMessages = rawList.map((m) => ChatMessage.fromJson(m)).toList();
+          final fetchedLatest = rawList
+              .whereType()
+              .map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m)))
+              .toList();
+
           if (mounted) {
+            List<ChatMessage> merged;
+            if (initial || state.messages.isEmpty) {
+              merged = fetchedLatest;
+            } else {
+              // Keep older paginated messages and any unsent local optimistic messages
+              final fetchedIds = fetchedLatest.map((m) => m.id).toSet();
+              final earliestFetchedTime = fetchedLatest.isNotEmpty
+                  ? fetchedLatest.first.createdAt
+                  : null;
+              final keptOlder = state.messages.where((m) {
+                if (fetchedIds.contains(m.id)) return false;
+                if (m.status == MessageStatus.sending ||
+                    m.status == MessageStatus.error) {
+                  return false;
+                }
+                return earliestFetchedTime != null &&
+                    m.createdAt.isBefore(earliestFetchedTime);
+              }).toList();
+              final pendingOptimistic = state.messages
+                  .where((m) =>
+                      m.status == MessageStatus.sending ||
+                      m.status == MessageStatus.error)
+                  .toList();
+              merged = [...keptOlder, ...fetchedLatest, ...pendingOptimistic];
+            }
+
             state = state.copyWith(
-              messages: newMessages,
+              messages: merged,
               isLoading: false,
-              hasMoreMessages: newMessages.length >= 20
+              hasMoreMessages: initial
+                  ? fetchedLatest.length >= 20
+                  : state.hasMoreMessages,
             );
-            if (initial) markUnreadAsRead(); 
+            markUnreadAsRead();
           }
         }
-      } else if (result['statusCode'] == 403) {
-        if (mounted) state = state.copyWith(isKicked: true);
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        state = state.copyWith(
+          isLoading: false,
+          isKicked: (isGroup && e.statusCode == 403) ? true : state.isKicked,
+        );
       }
     } catch (e) {
       if (mounted) state = state.copyWith(isLoading: false);
@@ -320,32 +392,64 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
   }
 
   Future<void> loadMoreMessages() async {
-    if (!mounted || state.isLoadingMore || !state.hasMoreMessages || state.messages.isEmpty || state.conversationId == null) return;
+    if (!mounted ||
+        state.isLoadingMore ||
+        !state.hasMoreMessages ||
+        state.messages.isEmpty ||
+        state.conversationId == null) {
+      return;
+    }
+
+    // Find oldest real MongoDB ObjectId (never pass an optimistic millisecond tempId)
+    String? oldestId;
+    for (final msg in state.messages) {
+      if (_objectIdRegex.hasMatch(msg.id)) {
+        oldestId = msg.id;
+        break;
+      }
+    }
+    if (oldestId == null) return;
+
     state = state.copyWith(isLoadingMore: true);
-    String oldestId = state.messages.first.id;
-    
+
     final connectivityResult = await (Connectivity().checkConnectivity());
     if (connectivityResult.contains(ConnectivityResult.none)) {
-        if (mounted) state = state.copyWith(isLoadingMore: false);
-        return;
+      if (mounted) state = state.copyWith(isLoadingMore: false);
+      return;
     }
 
     try {
-      final result = await _api.get('/api/chat/${state.conversationId}?beforeId=$oldestId');
+      final result =
+          await _api.get('/api/chat/${state.conversationId}?beforeId=$oldestId');
       if (!mounted) return;
       if (result['success'] == true) {
         final body = result['data'];
-        final rawList = (body is Map && body.containsKey('data')) ? body['data'] : body;
+        final rawList =
+            (body is Map && body.containsKey('data')) ? body['data'] : body;
         if (rawList is List) {
-          final olderMessages = rawList.map((m) => ChatMessage.fromJson(m)).toList();
+          final existingIds = state.messages.map((m) => m.id).toSet();
+          final olderMessages = rawList
+              .whereType()
+              .map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m)))
+              .where((m) => !existingIds.contains(m.id))
+              .toList();
           if (mounted) {
             state = state.copyWith(
               messages: [...olderMessages, ...state.messages],
-              hasMoreMessages: olderMessages.isNotEmpty,
-              isLoadingMore: false
+              hasMoreMessages: rawList.length >= 20,
+              isLoadingMore: false,
             );
           }
+          return;
         }
+      }
+      if (mounted) state = state.copyWith(isLoadingMore: false);
+    } on ApiException catch (e) {
+      if (mounted) {
+        state = state.copyWith(
+          isLoadingMore: false,
+          isKicked: (isGroup && e.statusCode == 403) ? true : state.isKicked,
+        );
       }
     } catch (e) {
       if (mounted) state = state.copyWith(isLoadingMore: false);
@@ -363,7 +467,8 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
         }
         return m;
       }).toList();
-      state = state.copyWith(messages: List.from(updated)); 
+      state = state.copyWith(messages: List.from(updated));
+      _saveThreadCache(state.messages);
       return true;
     } catch (e) {
       return false;
@@ -373,43 +478,49 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
   Future<void> deleteMessages(List<String> ids, {required bool deleteForEveryone}) async {
     try {
       if (mounted) {
-        if (deleteForEveryone) {
-          // ✅ FIX: Use .copyWith to enforce Riverpod strict immutability
-          final updated = state.messages.map((m) {
-            if (ids.contains(m.id)) {
-              return m.copyWith(isDeleted: true, text: "🚫 This message was deleted");
-            }
-            return m;
-          }).toList();
-          state = state.copyWith(messages: List.from(updated));
-        } else {
-          final updated = state.messages.where((m) => !ids.contains(m.id)).toList();
-          state = state.copyWith(messages: List.from(updated));
-        }
+        // Backend performs hard delete for deleteForEveryone and soft hide for deleteForMe
+        final updated = state.messages.where((m) => !ids.contains(m.id)).toList();
+        state = state.copyWith(messages: List.from(updated));
+        _saveThreadCache(state.messages);
       }
 
+      final serverIds = ids.where((id) => _objectIdRegex.hasMatch(id)).toList();
+      if (serverIds.isEmpty) return;
+
       await _api.post('/api/chat/delete-multiple', {
-        'messageIds': ids, 
+        'messageIds': serverIds,
         'deleteForEveryone': deleteForEveryone
       });
     } catch (e) {
       debugPrint("Delete failed: $e");
-      refreshMessages(); 
+      refreshMessages();
     }
   }
 
   void sendReaction(String messageId, String emoji) {
+    if (!_objectIdRegex.hasMatch(messageId)) return;
+    if (state.conversationId == null ||
+        _socket.socket == null ||
+        !_socket.socket!.connected) {
+      return;
+    }
     final updated = state.messages.map((m) {
       if (m.id == messageId) {
         final existingReactions = List<dynamic>.from(m.reactions);
+        final alreadyReactedSame = existingReactions.any(
+          (r) => r['userId'] == state.myUserId && r['emoji'] == emoji,
+        );
         existingReactions.removeWhere((r) => r['userId'] == state.myUserId);
-        existingReactions.add({'userId': state.myUserId, 'emoji': emoji});
-        return m.copyWith(reactions: existingReactions); // ✅ Fix
+        if (!alreadyReactedSame) {
+          existingReactions.add({'userId': state.myUserId, 'emoji': emoji});
+        }
+        return m.copyWith(reactions: existingReactions);
       }
       return m;
     }).toList();
     
     state = state.copyWith(messages: List.from(updated));
+    _saveThreadCache(state.messages);
 
     if (state.conversationId != null) {
       _socket.socket?.emit('add_reaction', {
@@ -443,18 +554,20 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
       } catch (_) {} 
     }
 
-    final tempId = DateTime.now().millisecondsSinceEpoch.toString();
+    final String cleanText = (text ?? "").trim();
+    final tempId = DateTime.now().microsecondsSinceEpoch.toString();
     final tempMessage = ChatMessage(
       id: tempId,
       senderId: state.myUserId,
-      text: text ?? "",
+      text: cleanText,
       type: type,
       fileUrl: filePath,
       fileName: fileName ?? (filePath != null ? filePath.split('/').last : "File"),
       localBytes: fileBytes,
       replyToId: replyToId,
-      replyToText: actualReplyingToMessage?.text?.isNotEmpty == true 
-          ? actualReplyingToMessage!.text 
+      replyToText: actualReplyingToMessage != null &&
+              actualReplyingToMessage.text.isNotEmpty
+          ? actualReplyingToMessage.text
           : (actualReplyingToMessage?.type == 'image' ? "📷 Photo" : 
              actualReplyingToMessage?.type == 'file' ? "📄 Document" : "Message"),
       replyToSenderName: actualReplyingToMessage != null 
@@ -471,75 +584,136 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
       final baseUrl = AppConfig.baseUrl.endsWith('/')
           ? AppConfig.baseUrl.substring(0, AppConfig.baseUrl.length - 1)
           : AppConfig.baseUrl;
-
       final url = Uri.parse('$baseUrl/api/chat/message/send');
-      
-      var request = MultipartRequestWithProgress(
-        'POST', url,
-        onProgress: (bytes, total) {
-          if (!mounted || total == 0) return;
-          final progress = bytes / total;
-          
-          final currentP = state.uploadProgresses[tempId] ?? 0.0;
-          if (progress - currentP > 0.05 || progress == 1.0) {
-             final newMap = Map<String, double>.from(state.uploadProgresses);
-             newMap[tempId] = progress;
-             state = state.copyWith(uploadProgresses: newMap);
-          }
+
+      MediaType? resolveMediaType(String? name, String msgType) {
+        final lower = (name ?? '').toLowerCase();
+        if (lower.endsWith('.png')) return MediaType('image', 'png');
+        if (lower.endsWith('.webp')) return MediaType('image', 'webp');
+        if (lower.endsWith('.gif')) return MediaType('image', 'gif');
+        if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+          return MediaType('image', 'jpeg');
         }
-      );
-
-      request.headers['auth-token'] = token; 
-      request.fields['text'] = text ?? ""; 
-      request.fields['type'] = type;
-      if (replyToId != null) request.fields['replyToId'] = replyToId;
-
-      if (state.conversationId != null) {
-        request.fields['conversationId'] = state.conversationId!;
-      }
-      if (receiverId.isNotEmpty) {
-        request.fields['recipientId'] = receiverId;
-      }
-      if (isGroup && groupId != null) {
-        request.fields['groupId'] = groupId!;
+        if (lower.endsWith('.m4a')) return MediaType('audio', 'mp4');
+        if (lower.endsWith('.mp3')) return MediaType('audio', 'mpeg');
+        if (lower.endsWith('.wav')) return MediaType('audio', 'wav');
+        if (lower.endsWith('.pdf')) return MediaType('application', 'pdf');
+        if (msgType == 'image') return MediaType('image', 'jpeg');
+        if (msgType == 'audio') return MediaType('audio', 'mp4');
+        return null;
       }
 
-      if (fileBytes != null) {
-        request.files.add(http.MultipartFile.fromBytes('file', fileBytes, filename: fileName ?? 'upload'));
-      } else if (filePath != null) {
-        final multipartFile = await http.MultipartFile.fromPath('file', filePath);
-        if (!mounted) { _markMessageError(tempId); return "View disposed"; }
-        request.files.add(multipartFile);
+      Future<http.Response?> dispatchUpload(String activeToken) async {
+        final request = MultipartRequestWithProgress(
+          'POST',
+          url,
+          onProgress: (bytes, total) {
+            if (!mounted || total <= 0) return;
+            final progress = (bytes / total).clamp(0.0, 1.0);
+            final currentP = state.uploadProgresses[tempId] ?? 0.0;
+            if (progress - currentP > 0.05 || progress == 1.0) {
+              final newMap = Map<String, double>.from(state.uploadProgresses);
+              newMap[tempId] = progress;
+              state = state.copyWith(uploadProgresses: newMap);
+            }
+          },
+        );
+
+        request.headers['auth-token'] = activeToken;
+        request.headers['Authorization'] = 'Bearer $activeToken';
+        request.fields['text'] = cleanText;
+        request.fields['type'] = type;
+        if (replyToId != null && _objectIdRegex.hasMatch(replyToId)) {
+          request.fields['replyToId'] = replyToId;
+        }
+        if (state.conversationId != null) {
+          request.fields['conversationId'] = state.conversationId!;
+        }
+        if (receiverId.isNotEmpty) {
+          request.fields['recipientId'] = receiverId;
+        }
+        if (isGroup && groupId != null) {
+          request.fields['groupId'] = groupId!;
+        }
+
+        if (fileBytes != null) {
+          final resolvedName = fileName ?? 'upload';
+          request.files.add(http.MultipartFile.fromBytes(
+            'file',
+            fileBytes,
+            filename: resolvedName,
+            contentType: resolveMediaType(resolvedName, type),
+          ));
+        } else if (filePath != null) {
+          final resolvedName = fileName ?? filePath.split('/').last;
+          final multipartFile = await http.MultipartFile.fromPath(
+            'file',
+            filePath,
+            filename: resolvedName,
+            contentType: resolveMediaType(resolvedName, type),
+          );
+          if (!mounted) return null;
+          request.files.add(multipartFile);
+        }
+
+        final streamedResponse =
+            await request.send().timeout(AppConfig.apiTimeout);
+        return http.Response.fromStream(streamedResponse)
+            .timeout(AppConfig.apiTimeout);
       }
 
-      var streamedResponse = await request.send();
-      var response = await http.Response.fromStream(streamedResponse);
+      var response = await dispatchUpload(token);
+      if (response != null &&
+          response.statusCode == 401 &&
+          _api.onTokenRefresh != null) {
+        final newToken = await _api.onTokenRefresh!();
+        if (newToken != null && newToken.isNotEmpty && mounted) {
+          response = await dispatchUpload(newToken);
+        }
+      }
 
-      if (!mounted) return null; 
+      if (!mounted || response == null) return "Cancelled";
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         try {
           final data = jsonDecode(response.body);
           final realMessage = ChatMessage.fromJson(data);
-          
+
           if (data['newConversationId'] != null) {
-             state = state.copyWith(conversationId: data['newConversationId']);
-             _socket.socket?.emit('join_room', data['newConversationId']);
+            state = state.copyWith(
+                conversationId: data['newConversationId'].toString());
+            _socket.socket
+                ?.emit('join_room', data['newConversationId'].toString());
           }
 
-          final updated = state.messages.map((m) => m.id == tempId ? realMessage : m).toList();
-          
-          final newProgressMap = Map<String, double>.from(state.uploadProgresses);
-          newProgressMap.remove(tempId);
+          final updated = state.messages
+              .map((m) => m.id == tempId ? realMessage : m)
+              .toList();
 
-          state = state.copyWith(messages: List.from(updated), uploadProgresses: newProgressMap); 
-          return null; 
+          final newProgressMap =
+              Map<String, double>.from(state.uploadProgresses)..remove(tempId);
+
+          state = state.copyWith(
+              messages: List.from(updated), uploadProgresses: newProgressMap);
+          _saveThreadCache(state.messages);
+
+          if (!kIsWeb && type == 'audio' && filePath != null) {
+            File(filePath).delete().catchError((_) => File(filePath));
+          }
+          return null;
         } catch (e) {
           debugPrint("Send Parse Error: $e");
+          _markMessageError(tempId);
           return "Server error";
         }
       } else {
         _markMessageError(tempId);
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map && decoded['message'] != null) {
+            return decoded['message'].toString();
+          }
+        } catch (_) {}
         return "Failed: ${response.statusCode}";
       }
     } catch (e) {
@@ -556,78 +730,162 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
     state = state.copyWith(messages: List.from(updated), uploadProgresses: newProgressMap);
   }
 
+  void dismissFailedMessage(String tempId, {bool deleteLocalFile = true}) {
+    if (!mounted) return;
+    if (deleteLocalFile && !kIsWeb) {
+      for (final m in state.messages) {
+        if (m.id == tempId &&
+            m.type == 'audio' &&
+            m.fileUrl != null &&
+            m.fileUrl!.isNotEmpty &&
+            !m.fileUrl!.startsWith('http')) {
+          File(m.fileUrl!).delete().catchError((_) => File(m.fileUrl!));
+          break;
+        }
+      }
+    }
+    final updated = state.messages.where((m) => m.id != tempId).toList();
+    final newProgressMap = Map<String, double>.from(state.uploadProgresses)
+      ..remove(tempId);
+    state = state.copyWith(
+      messages: updated,
+      uploadProgresses: newProgressMap,
+    );
+  }
+
+  Future<String?> retryFailedMessage(String tempId) async {
+    if (!mounted) return "View disposed";
+    final idx = state.messages.indexWhere(
+      (m) => m.id == tempId && m.status == MessageStatus.error,
+    );
+    if (idx == -1) return null;
+    final failed = state.messages[idx];
+    dismissFailedMessage(tempId, deleteLocalFile: false);
+
+    return sendMessage(
+      text: failed.text,
+      filePath: failed.localBytes == null ? failed.fileUrl : null,
+      fileBytes: failed.localBytes,
+      fileName: failed.fileName,
+      type: failed.type,
+      replyToId: failed.replyToId,
+    );
+  }
+
   void markUnreadAsRead() {
     if (state.conversationId == null) return;
-    
+
     final unreadIds = state.messages
-      .where((msg) => msg.senderId != state.myUserId && (msg.status != MessageStatus.read && !msg.isRead))
-      .map((msg) => msg.id)
-      .toList();
+        .where((msg) =>
+            msg.senderId != state.myUserId &&
+            (msg.status != MessageStatus.read && !msg.isRead))
+        .map((msg) => msg.id)
+        .toList();
 
-    if (unreadIds.isNotEmpty) {
-      _socket.markMessagesAsRead(state.conversationId!, unreadIds, state.myUserId);
-      
-      _socket.socket?.emit('messages_read', {
-        'conversationId': state.conversationId,
-        'messageIds': unreadIds,
-        'readerId': state.myUserId
-      });
+    // Always update group watermark on open; for DMs, only when unread messages exist
+    if (isGroup || unreadIds.isNotEmpty) {
+      _api
+          .put('/api/chat/read/${state.conversationId}', {})
+          .catchError((_) => <String, dynamic>{});
 
-      // ✅ FIX: Immutability preservation
-      final updated = state.messages.map((m) {
-        if (unreadIds.contains(m.id)) {
-          return m.copyWith(isRead: true, status: MessageStatus.read);
-        }
-        return m;
-      }).toList();
-      state = state.copyWith(messages: List.from(updated)); 
+      if (unreadIds.isNotEmpty) {
+        final updated = state.messages.map((m) {
+          if (unreadIds.contains(m.id)) {
+            return m.copyWith(isRead: true, status: MessageStatus.read);
+          }
+          return m;
+        }).toList();
+        state = state.copyWith(messages: updated);
+        _saveThreadCache(state.messages);
+      }
     }
   }
 
-  // ✅ FIX: Safe tear-offs to prevent globally disabling socket events
-  void _onConnect(dynamic data) { if (mounted) refreshMessages(); }
-  void _onReconnect(dynamic data) { if (mounted) refreshMessages(); }
+  void _rejoinAndRefresh() {
+    if (!mounted) return;
+    if (state.conversationId != null) {
+      _socket.socket?.emit('join_room', state.conversationId);
+    }
+    refreshMessages();
+  }
+
+  void _onConnect(dynamic data) => _rejoinAndRefresh();
+  void _onReconnect(dynamic data) => _rejoinAndRefresh();
   
   void _onNewMessage(dynamic data) {
-    if (!mounted) return;
-    if (data['conversationId'] == state.conversationId) {
+    if (!mounted || data is! Map || data['message'] is! Map) return;
+    if (data['conversationId']?.toString() == state.conversationId) {
       try {
-        final newMessage = ChatMessage.fromJson(data['message']);
-        if (newMessage.senderId == state.myUserId) return; 
+        final newMessage =
+            ChatMessage.fromJson(Map<String, dynamic>.from(data['message']));
         if (state.messages.any((m) => m.id == newMessage.id)) return;
 
+        // Avoid duplicating an optimistic message currently uploading on this device
+        if (newMessage.senderId == state.myUserId &&
+            state.messages.any((m) =>
+                m.status == MessageStatus.sending &&
+                m.text == newMessage.text &&
+                m.type == newMessage.type)) {
+          return;
+        }
+
         _typingExpiryTimer?.cancel();
+        final updated = [...state.messages, newMessage];
         state = state.copyWith(
-          messages: [...state.messages, newMessage],
-          isPeerTyping: false 
+          messages: updated,
+          isPeerTyping: false,
         );
-        
-        markUnreadAsRead();
+        _saveThreadCache(updated);
+        if (newMessage.senderId != state.myUserId) {
+          markUnreadAsRead();
+        }
       } catch (e) {
         debugPrint("Error parsing incoming message: $e");
       }
     }
   }
 
+  void _onMessageEdited(dynamic data) {
+    if (!mounted || data is! Map) return;
+    if (data['conversationId']?.toString() != state.conversationId) return;
+    final String? msgId = data['messageId']?.toString();
+    final String? newText = data['text']?.toString();
+    if (msgId == null || newText == null) return;
+
+    final updated = state.messages.map((m) {
+      if (m.id == msgId) {
+        return m.copyWith(text: newText, isEdited: true);
+      }
+      return m;
+    }).toList();
+    state = state.copyWith(messages: updated);
+    _saveThreadCache(state.messages);
+  }
+
   void _onMessageReactionUpdate(dynamic data) {
-    if (!mounted) return;
-    if (data['conversationId'] == state.conversationId) {
-      final msgId = data['messageId'];
-      final reactions = List<dynamic>.from(data['reactions']);
+    if (!mounted || data is! Map) return;
+    if (data['conversationId']?.toString() == state.conversationId) {
+      final msgId = data['messageId']?.toString();
+      final reactions = data['reactions'] is List
+          ? List<dynamic>.from(data['reactions'])
+          : <dynamic>[];
 
       final updated = state.messages.map((m) {
         if (m.id == msgId) {
-          return m.copyWith(reactions: reactions); 
+          return m.copyWith(reactions: reactions);
         }
         return m;
       }).toList();
-      
+
       state = state.copyWith(messages: List.from(updated));
+      _saveThreadCache(state.messages);
     }
   }
 
   void _onTypingStart(dynamic data) {
-    if (mounted && data['conversationId'] == state.conversationId && data['senderId'] != state.myUserId) {
+    if (!mounted || data is! Map) return;
+    if (data['conversationId']?.toString() == state.conversationId &&
+        data['senderId']?.toString() != state.myUserId) {
       _typingExpiryTimer?.cancel();
       state = state.copyWith(isPeerTyping: true);
       _typingExpiryTimer = Timer(const Duration(seconds: 5), () {
@@ -637,83 +895,108 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
   }
 
   void _onTypingStop(dynamic data) {
-    if (mounted && data['conversationId'] == state.conversationId && data['senderId'] != state.myUserId) {
+    if (!mounted || data is! Map) return;
+    if (data['conversationId']?.toString() == state.conversationId &&
+        data['senderId']?.toString() != state.myUserId) {
       _typingExpiryTimer?.cancel();
       state = state.copyWith(isPeerTyping: false);
     }
   }
 
   void _onMessagesDeletedBulk(dynamic data) {
-    if (mounted && data['conversationId'] == state.conversationId) {
-      List<dynamic> ids = data['messageIds'];
-      bool isHardDelete = data['isHardDelete'] == true;
-
-      if (isHardDelete) {
-         final updated = state.messages.map((m) {
-           if (ids.contains(m.id)) {
-             return m.copyWith(isDeleted: true, text: "🚫 This message was deleted");
-           }
-           return m;
-         }).toList();
-         state = state.copyWith(messages: List.from(updated));
-      } else {
-         final updated = state.messages.where((m) => !ids.contains(m.id)).toList();
-         state = state.copyWith(messages: List.from(updated));
-      }
+    if (!mounted || data is! Map) return;
+    if (data['conversationId']?.toString() == state.conversationId &&
+        data['messageIds'] is List) {
+      final ids = (data['messageIds'] as List).map((e) => e.toString()).toSet();
+      final updated =
+          state.messages.where((m) => !ids.contains(m.id)).toList();
+      state = state.copyWith(messages: List.from(updated));
+      _saveThreadCache(state.messages);
     }
   }
 
   void _onRemovedFromGroup(dynamic data) {
-    if (mounted && isGroup && groupId == data['groupId']) {
+    if (!mounted || data is! Map) return;
+    if (isGroup && groupId == data['groupId']?.toString()) {
       state = state.copyWith(isKicked: true);
     }
   }
 
-  void _setupSocketListeners() {
+  void _attachDirectSocketListeners() {
     final socket = _socket.socket;
     if (socket == null) return;
 
-    // ✅ FIX: Register named listeners
+    _detachDirectSocketListeners();
     socket.on('connect', _onConnect);
     socket.on('reconnect', _onReconnect);
     socket.on('new_message', _onNewMessage);
     socket.on('message_reaction_update', _onMessageReactionUpdate);
-
-    _messageStatusSubscription = _socket.messageStatusStream.listen((event) {
-      if (!mounted) return;
-      
-      if (event['type'] == 'read') {
-         final data = event['data'];
-         if (data['chatId'] == state.conversationId) {
-            final List<String> readIds = List<String>.from(data['messageIds']);
-            final updated = state.messages.map((m) {
-              if (readIds.contains(m.id)) {
-                return m.copyWith(isRead: true, status: MessageStatus.read); 
-              }
-              return m;
-            }).toList();
-            state = state.copyWith(messages: List.from(updated)); 
-         }
-      } else if (event['type'] == 'status_update') {
-         final data = event['data'];
-         if (data['chatId'] == state.conversationId && data['status'] == 'delivered') {
-            final msgId = data['messageId'];
-            final updated = state.messages.map((m) {
-              if (m.id == msgId && m.status != MessageStatus.read) {
-                 return m.copyWith(status: MessageStatus.delivered); 
-              }
-              return m;
-            }).toList();
-            state = state.copyWith(messages: List.from(updated)); 
-         }
-      }
-    });
-
+    socket.on('message_edited', _onMessageEdited);
     socket.on('typing_start', _onTypingStart);
     socket.on('typing_stop', _onTypingStop);
     socket.on('messages_deleted_bulk', _onMessagesDeletedBulk);
     socket.on('removed_from_group', _onRemovedFromGroup);
-    
+  }
+
+  void _setupSocketListeners() {
+    _attachDirectSocketListeners();
+
+    _socketReadySub?.cancel();
+    _socketReadySub = _socket.onSocketReady.listen((_) {
+      if (!mounted) return;
+      _attachDirectSocketListeners();
+      if (isGroup && groupId != null) {
+        _socket.socket?.emit('join_room', groupId);
+      }
+      if (state.conversationId != null) {
+        _socket.socket?.emit('join_room', state.conversationId);
+      }
+    });
+
+    _messageStatusSubscription = _socket.messageStatusStream.listen((event) {
+      if (!mounted) return;
+      
+      final dynamic rawData = event['data'];
+      if (rawData is! Map) return;
+      final Map<String, dynamic> data = Map<String, dynamic>.from(rawData);
+
+      if (event['type'] == 'read') {
+        if (isGroup) return;
+        final String? readerId = data['readerId']?.toString();
+        if (readerId != null && readerId == state.myUserId) return;
+
+        final String? targetChatId =
+            (data['chatId'] ?? data['conversationId'])?.toString();
+        if (targetChatId == state.conversationId) {
+          final Set<String>? readIds = data['messageIds'] is List
+              ? (data['messageIds'] as List).map((e) => e.toString()).toSet()
+              : null;
+          final updated = state.messages.map((m) {
+            if (m.senderId == state.myUserId &&
+                (readIds == null || readIds.contains(m.id))) {
+              if (!m.isRead || m.status != MessageStatus.read) {
+                return m.copyWith(isRead: true, status: MessageStatus.read);
+              }
+            }
+            return m;
+          }).toList();
+          state = state.copyWith(messages: updated);
+        }
+      } else if (event['type'] == 'status_update') {
+        if (data['chatId']?.toString() == state.conversationId &&
+            data['status'] == 'delivered') {
+          final String? msgId = data['messageId']?.toString();
+          final updated = state.messages.map((m) {
+            if (m.id == msgId && m.status != MessageStatus.read) {
+              return m.copyWith(status: MessageStatus.delivered);
+            }
+            return m;
+          }).toList();
+          state = state.copyWith(messages: updated);
+        }
+      }
+    });
+
     if (!isGroup) {
       _statusSubscription = _socket.userStatusStream.listen((data) {
         if (!mounted) return;
@@ -750,15 +1033,8 @@ class ChatDetailNotifier extends StateNotifier<ChatDetailState> {
   }
 
   void _startStatusHeartbeat() {
+    // Perform one initial presence lookup; subsequent changes arrive live via userStatusStream
     _checkStatusSafe();
-    _statusHeartbeat?.cancel();
-    _statusHeartbeat = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (!mounted) {
-        _statusHeartbeat?.cancel();
-        return;
-      }
-      _checkStatusSafe();
-    });
   }
 
   void _checkStatusSafe() {

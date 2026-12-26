@@ -1,12 +1,14 @@
 {
+  "id": "/",
   "name": "ASCON Alumni",
   "short_name": "ASCON Alumni",
-  "start_url": ".",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#FFFFFF",
-  "theme_color": "#FFFFFF",
-  "description": "The official mobile application for the ASCON Alumni Network.",
-  "orientation": "portrait-primary",
+  "theme_color": "#1B5E3A",
+  "description": "The official application for the ASCON Alumni Network.",
+  "orientation": "any",
   "prefer_related_applications": false,
   "icons": [
     {

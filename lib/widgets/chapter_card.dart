@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:ascon_mobile/config/theme.dart';
 import 'package:go_router/go_router.dart';
 import '../services/data_service.dart';
+import '../viewmodels/dashboard_view_model.dart';
+import 'robust_avatar.dart';
 
-class ChapterCard extends StatefulWidget {
+class ChapterCard extends ConsumerStatefulWidget {
   const ChapterCard({super.key});
 
   @override
-  State<ChapterCard> createState() => _ChapterCardState();
+  ConsumerState<ChapterCard> createState() => _ChapterCardState();
 }
 
-class _ChapterCardState extends State<ChapterCard> {
+class _ChapterCardState extends ConsumerState<ChapterCard> {
   List<dynamic> _groups = [];
   bool _isLoading = true;
 
@@ -35,118 +38,168 @@ class _ChapterCardState extends State<ChapterCard> {
   }
 
   void _navigateToChat(BuildContext context, Map<String, dynamic> group) {
+    final String groupId = (group['_id'] ?? '').toString().trim();
+    if (groupId.isEmpty) return;
+
     context.push('/chat_detail', extra: {
       'conversationId': null,
-      'receiverId': group['_id'],       
-      'receiverName': group['name'],
-      'receiverProfilePic': group['icon'],
+      'receiverId': groupId,
+      'receiverName': group['name']?.toString() ?? 'Community Group',
+      'receiverProfilePic': group['icon']?.toString(),
       'isOnline': false,
       'lastSeen': null,
-      'isGroup': true,        
-      'groupId': group['_id'],          
+      'isGroup': true,
+      'groupId': groupId,
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<DashboardState>(dashboardProvider, (prev, next) {
+      final bool yearChanged = prev != null && prev.year != next.year;
+      final bool finishedRefresh =
+          prev != null && prev.isLoading && !next.isLoading;
+      if (yearChanged || finishedRefresh) {
+        _fetchGroups();
+      }
+    });
+
     if (_isLoading) return const SizedBox.shrink();
     
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardColor = isDark ? const Color(0xFF1E1E1E) : const Color(0xFFF3F4F6);
-    final textColor = isDark ? Colors.white : Colors.black87;
-    final subTextColor = isDark ? Colors.grey[400] : Colors.grey[600];
-    final iconBgColor = isDark ? const Color(0xFF2C2C2C) : Colors.white;
 
     if (_groups.isEmpty) {
-       return Container(
-         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
-         padding: const EdgeInsets.all(16),
-         decoration: BoxDecoration(
-           color: isDark ? Colors.grey[900] : Colors.grey[100], 
-           borderRadius: BorderRadius.circular(16)
-         ),
-         child: Text(
-           "You are not in any Chapters yet.", 
-           style: TextStyle(color: subTextColor) 
-         ),
-       );
+      return const SizedBox.shrink();
     }
 
-    final group = _groups.first;
-    final name = group['name'];
+    return Column(
+      children: _groups.whereType().map((rawGroup) {
+        final group = Map<String, dynamic>.from(rawGroup);
+        final String name = group['name']?.toString() ?? 'Community Group';
+        final String? iconUrl = group['icon']?.toString().trim();
+        final int memberCount = group['memberCount'] is num
+            ? (group['memberCount'] as num).toInt()
+            : 0;
+        final String metaText = memberCount > 0
+            ? "MY COMMUNITY • $memberCount ${memberCount == 1 ? 'member' : 'members'}"
+            : "MY COMMUNITY";
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Material(
-        color: cardColor,
-        // ✅ FIXED: Removed 'borderRadius' here because 'shape' is used below.
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: isDark ? Colors.white12 : Colors.grey.withOpacity(0.2)),
-        ),
-        child: InkWell(
-          onTap: () => _navigateToChat(context, group),
-          splashColor: Colors.teal.withOpacity(0.1),
-          highlightColor: Colors.teal.withOpacity(0.05),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: iconBgColor,
-                    shape: BoxShape.circle
-                  ),
-                  child: const Icon(Icons.groups, color: Colors.teal, size: 24),
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          child: Container(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF14532D), Color(0xFF1B5E3A)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF14532D)
+                      .withValues(alpha: isDark ? 0.35 : 0.22),
+                  blurRadius: 14,
+                  offset: const Offset(0, 5),
                 ),
-                const SizedBox(width: 12),
-                
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "MY COMMUNITY", 
-                        style: GoogleFonts.lato(fontSize: 9, fontWeight: FontWeight.w900, color: subTextColor)
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        name, 
-                        style: GoogleFonts.lato(fontSize: 14, fontWeight: FontWeight.bold, color: textColor),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.teal,
-                    borderRadius: BorderRadius.circular(20),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.teal.withOpacity(0.3),
-                        blurRadius: 4,
-                        offset: const Offset(0, 2)
-                      )
-                    ]
-                  ),
-                  child: const Row(
-                    children: [
-                      Text("Chat", style: TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.bold)),
-                      SizedBox(width: 4),
-                      Icon(Icons.arrow_forward_ios, size: 8, color: Colors.white70)
-                    ],
-                  ),
-                )
               ],
             ),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () => _navigateToChat(context, group),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  child: Row(
+                    children: [
+                      if (iconUrl != null && iconUrl.startsWith('http'))
+                        RobustAvatar(
+                          imageUrl: iconUrl,
+                          name: name,
+                          radius: 21,
+                          isDark: true,
+                        )
+                      else
+                        Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.groups_rounded,
+                            color: Color(0xFF6EE7B7),
+                            size: 22,
+                          ),
+                        ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              metaText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppFonts.text(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFFA7F3D0),
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              name,
+                              style: AppFonts.text(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 13, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              "Chat",
+                              style: AppFonts.text(
+                                fontSize: 12,
+                                color: const Color(0xFF14532D),
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            const Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 13,
+                              color: Color(0xFF14532D),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      }).toList(),
     );
   }
 }

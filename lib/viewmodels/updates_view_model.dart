@@ -1,16 +1,17 @@
 import 'dart:convert';
-import 'dart:async';
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 
-import '../config.dart';
 import '../services/api_client.dart';
 import '../services/data_service.dart';
 import '../services/auth_service.dart';
+
+typedef CommentMap = Map<String, dynamic>;
 
 class UpdatesState {
   final List<dynamic> posts;
@@ -22,17 +23,19 @@ class UpdatesState {
   final String? currentUserId;
   final String? errorMessage;
   final bool showMediaOnly;
+  final String searchQuery;
 
   const UpdatesState({
     this.posts = const [],
     this.filteredPosts = const [],
     this.highlights = const [],
-    this.isLoading = true, // Start true, but cache will instantly override it
+    this.isLoading = true,
     this.isPosting = false,
     this.isAdmin = false,
     this.currentUserId,
     this.errorMessage,
     this.showMediaOnly = false,
+    this.searchQuery = "",
   });
 
   UpdatesState copyWith({
@@ -44,7 +47,9 @@ class UpdatesState {
     bool? isAdmin,
     String? currentUserId,
     String? errorMessage,
+    bool clearError = false,
     bool? showMediaOnly,
+    String? searchQuery,
   }) {
     return UpdatesState(
       posts: posts ?? this.posts,
@@ -54,8 +59,9 @@ class UpdatesState {
       isPosting: isPosting ?? this.isPosting,
       isAdmin: isAdmin ?? this.isAdmin,
       currentUserId: currentUserId ?? this.currentUserId,
-      errorMessage: errorMessage,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       showMediaOnly: showMediaOnly ?? this.showMediaOnly,
+      searchQuery: searchQuery ?? this.searchQuery,
     );
   }
 }
@@ -65,7 +71,9 @@ class UpdatesNotifier extends StateNotifier<UpdatesState> {
   final AuthService _authService = AuthService();
   final ApiClient _api = ApiClient();
   
-  final Box _cacheBox = Hive.box('ascon_cache');
+  Box? get _cacheBox =>
+      Hive.isBoxOpen('ascon_cache') ? Hive.box('ascon_cache') : null;
+  final Set<String> _likingPostIds = {};
 
   UpdatesNotifier() : super(const UpdatesState()) {
     init();
@@ -78,12 +86,14 @@ class UpdatesNotifier extends StateNotifier<UpdatesState> {
   }
 
   Future<void> _checkPermissions() async {
-    final adminStatus = await _authService.isAdmin;
+    final canEditStatus = await _authService.canEdit;
     final userId = await _authService.currentUserId;
     if (mounted) {
-      state = state.copyWith(isAdmin: adminStatus, currentUserId: userId);
+      state = state.copyWith(isAdmin: canEditStatus, currentUserId: userId);
     }
   }
+
+  Future<void> refreshPermissions() => _checkPermissions();
 
   Future<void> loadData({bool silent = false}) async {
     const String updatesCacheKey = 'updates_feed_cache';
@@ -91,8 +101,8 @@ class UpdatesNotifier extends StateNotifier<UpdatesState> {
 
     // 1. MILLISECOND 0: Check Local Cache First (Instant Load)
     if (!silent) {
-      final String? cachedUpdates = _cacheBox.get(updatesCacheKey);
-      final String? cachedHighlights = _cacheBox.get(highlightsCacheKey);
+      final String? cachedUpdates = _cacheBox?.get(updatesCacheKey);
+      final String? cachedHighlights = _cacheBox?.get(highlightsCacheKey);
       
       if (cachedUpdates != null) {
         try {
@@ -101,11 +111,15 @@ class UpdatesNotifier extends StateNotifier<UpdatesState> {
           
           if (mounted) {
             state = state.copyWith(
-              isLoading: false, // Turn off spinner immediately!
+              isLoading: false,
               posts: feed,
-              filteredPosts: state.showMediaOnly ? feed.where((p) => p['mediaType'] == 'image').toList() : feed,
+              filteredPosts: _applyFilters(
+                feed,
+                query: state.searchQuery,
+                mediaOnly: state.showMediaOnly,
+              ),
               highlights: highlights,
-              errorMessage: null,
+              clearError: true,
             );
           }
         } catch (e) {
@@ -114,200 +128,420 @@ class UpdatesNotifier extends StateNotifier<UpdatesState> {
       }
     }
 
-    // 2. BACKGROUND NETWORK FETCH (Concurrent & Timeout Enforced)
+    final connectivityResult = await Connectivity().checkConnectivity();
+    if (connectivityResult.contains(ConnectivityResult.none)) {
+      if (mounted && state.isLoading) {
+        state = state.copyWith(isLoading: false);
+      }
+      return;
+    }
+
+    // 2. BACKGROUND NETWORK FETCH (Isolate programmes failure from feed)
     try {
-  final results = await Future.wait([
-    // ✅ Increased to 30 seconds to allow for server wake-ups
-    _dataService.fetchUpdates().timeout(const Duration(seconds: 30)),
-    _authService.getProgrammes().timeout(const Duration(seconds: 30))
-  ]);
+      final results = await Future.wait([
+        _dataService.fetchUpdates().timeout(const Duration(seconds: 30)),
+        _authService
+            .getProgrammes()
+            .timeout(const Duration(seconds: 30))
+            .catchError((_) => state.highlights),
+      ]);
 
-      final feed = results[0] is List ? List.from(results[0]) : <dynamic>[];
-      final programmes = results[1] is List ? List.from(results[1]) : <dynamic>[];
+      if (!mounted) return;
 
-      // 3. OVERWRITE CACHE WITH FRESH DATA
-      await _cacheBox.put(updatesCacheKey, jsonEncode(feed));
-      await _cacheBox.put(highlightsCacheKey, jsonEncode(programmes));
+      final feed = List<dynamic>.from(results[0]);
+      final programmes = List<dynamic>.from(results[1]);
 
-      // 4. SILENTLY UPDATE UI
+      await _cacheBox?.put(updatesCacheKey, jsonEncode(feed));
+      await _cacheBox?.put(highlightsCacheKey, jsonEncode(programmes));
+
       if (mounted) {
         state = state.copyWith(
           isLoading: false,
           posts: feed,
-          filteredPosts: state.showMediaOnly ? feed.where((p) => p['mediaType'] == 'image').toList() : feed,
+          filteredPosts: _applyFilters(
+            feed,
+            query: state.searchQuery,
+            mediaOnly: state.showMediaOnly,
+          ),
           highlights: programmes,
-          errorMessage: null,
+          clearError: true,
         );
       }
     } catch (e) {
       debugPrint("Updates fetch error: $e");
       if (mounted && state.posts.isEmpty) {
-        state = state.copyWith(isLoading: false, errorMessage: "Failed to connect. Please check your network.");
+        state = state.copyWith(
+          isLoading: false,
+          errorMessage: "Failed to connect. Please check your network.",
+        );
       } else if (mounted) {
-        state = state.copyWith(isLoading: false); 
+        state = state.copyWith(isLoading: false);
       }
     }
   }
 
-  void searchPosts(String query) {
-    if (query.isEmpty) {
-      state = state.copyWith(filteredPosts: state.posts);
-    } else {
-      final filtered = state.posts.where((post) {
+  List<dynamic> _applyFilters(
+    List<dynamic> source, {
+    required String query,
+    required bool mediaOnly,
+  }) {
+    final trimmedQuery = query.trim().toLowerCase();
+    return source.where((post) {
+      if (post is! Map) return false;
+      if (mediaOnly && (post['mediaType'] == null || post['mediaType'] == 'none')) {
+        return false;
+      }
+      if (trimmedQuery.isNotEmpty) {
         final text = (post['text'] ?? "").toString().toLowerCase();
-        final author = (post['author']?['fullName'] ?? "").toString().toLowerCase();
-        return text.contains(query.toLowerCase()) || author.contains(query.toLowerCase());
-      }).toList();
-      state = state.copyWith(filteredPosts: filtered);
-    }
+        final author =
+            (post['author']?['fullName'] ?? "").toString().toLowerCase();
+        if (!text.contains(trimmedQuery) && !author.contains(trimmedQuery)) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+  }
+
+  void searchPosts(String query) {
+    state = state.copyWith(
+      searchQuery: query,
+      filteredPosts: _applyFilters(
+        state.posts,
+        query: query,
+        mediaOnly: state.showMediaOnly,
+      ),
+    );
   }
 
   void toggleMediaFilter() {
     final newValue = !state.showMediaOnly;
-    List<dynamic> newFiltered;
-    
-    if (newValue) {
-      newFiltered = state.posts.where((p) => p['mediaType'] == 'image').toList();
-    } else {
-      newFiltered = state.posts;
-    }
-    
-    state = state.copyWith(showMediaOnly: newValue, filteredPosts: newFiltered);
+    state = state.copyWith(
+      showMediaOnly: newValue,
+      filteredPosts: _applyFilters(
+        state.posts,
+        query: state.searchQuery,
+        mediaOnly: newValue,
+      ),
+    );
   }
 
   Future<bool> editPost(String postId, String newText) async {
-    state = state.copyWith(isLoading: true);
     try {
       final res = await _api.put('/api/updates/$postId', {'text': newText});
-      if (res['success'] == true) {
-        await loadData(silent: true);
+      if (res['success'] == true && mounted) {
+        final updatedPosts = state.posts.map((p) {
+          if (p is Map && p['_id'] == postId) {
+            return {...Map<String, dynamic>.from(p), 'text': newText};
+          }
+          return p;
+        }).toList();
+        state = state.copyWith(
+          posts: updatedPosts,
+          filteredPosts: _applyFilters(
+            updatedPosts,
+            query: state.searchQuery,
+            mediaOnly: state.showMediaOnly,
+          ),
+        );
+        await _cacheBox?.put('updates_feed_cache', jsonEncode(updatedPosts));
         return true;
       }
       return false;
     } catch (e) {
-      state = state.copyWith(isLoading: false, errorMessage: "Failed to edit post.");
+      if (mounted) {
+        state = state.copyWith(errorMessage: "Failed to edit post.");
+      }
       return false;
     }
   }
 
   Future<List<dynamic>> fetchComments(String postId) async {
-    try {
-      final res = await _api.get('/api/updates/$postId');
-      if (res['success'] == true) {
-        dynamic postData = res['data'];
-        if (postData is Map && postData.containsKey('data')) postData = postData['data'];
-        if (postData is Map && postData['comments'] != null) return List.from(postData['comments']);
+    final res = await _api.get('/api/updates/$postId');
+    if (res['success'] == true) {
+      dynamic postData = res['data'];
+      if (postData is Map && postData.containsKey('data')) {
+        postData = postData['data'];
       }
-    } catch (e) {
-      debugPrint("Fetch Comments Error: $e");
+      if (postData is Map && postData['comments'] is List) {
+        // Reverse to newest-first so it matches CommentsSheet's optimistic insert at index 0
+        return List.from(postData['comments']).reversed.toList();
+      }
+      return [];
     }
-    return [];
+    throw Exception(res['message']?.toString() ?? "Failed to load comments");
   }
 
   Future<List<dynamic>> fetchLikers(String postId) async {
-    try {
-      final res = await _api.get('/api/updates/$postId/likes');
-      if (res['success'] == true) {
-        if (res['data'] is List) return List.from(res['data']);
-        if (res['data'] is Map && res['data']['data'] is List) return List.from(res['data']['data']);
+    final res = await _api.get('/api/updates/$postId/likes');
+    if (res['success'] == true) {
+      if (res['data'] is List) return List.from(res['data']);
+      if (res['data'] is Map && res['data']['data'] is List) {
+        return List.from(res['data']['data']);
       }
-    } catch (e) {
-      debugPrint("Fetch Likers Error: $e");
+      return [];
     }
-    return [];
+    throw Exception(res['message']?.toString() ?? "Failed to load likes");
   }
 
-  Future<bool> postComment(String postId, String text) async {
+  Future<CommentMap?> postComment(String postId, String text) async {
     try {
-      final res = await _api.post('/api/updates/$postId/comment', {'text': text});
-      if (res['success'] == true) {
-        await loadData(silent: true);
+      final res =
+          await _api.post('/api/updates/$postId/comment', {'text': text});
+      if (res['success'] == true && mounted) {
+        Map<String, dynamic> createdComment = {'text': text};
+        if (res['data'] is Map) {
+          final dataMap = Map<String, dynamic>.from(res['data'] as Map);
+          if (dataMap['comment'] is Map) {
+            createdComment =
+                Map<String, dynamic>.from(dataMap['comment'] as Map);
+          } else if (dataMap['_id'] != null) {
+            createdComment = dataMap;
+          }
+        }
+
+        final updatedPosts = state.posts.map((p) {
+          if (p is Map && p['_id']?.toString() == postId) {
+            final copy = Map<String, dynamic>.from(p);
+            final comments = List<dynamic>.from(copy['comments'] ?? []);
+            comments.add(createdComment);
+            copy['comments'] = comments;
+            copy['commentsCount'] = comments.length;
+            return copy;
+          }
+          return p;
+        }).toList();
+        state = state.copyWith(
+          posts: updatedPosts,
+          filteredPosts: _applyFilters(
+            updatedPosts,
+            query: state.searchQuery,
+            mediaOnly: state.showMediaOnly,
+          ),
+        );
+        await _cacheBox?.put('updates_feed_cache', jsonEncode(updatedPosts));
+        return createdComment;
+      }
+    } catch (e) {
+      debugPrint("Post Comment Error: $e");
+    }
+    return null;
+  }
+
+  Future<bool> editComment(
+      String postId, String commentId, String newText) async {
+    try {
+      final res = await _api.put(
+        '/api/updates/$postId/comments/$commentId',
+        {'text': newText},
+      );
+      if (res['success'] == true && mounted) {
+        final updatedPosts = state.posts.map((p) {
+          if (p is Map && p['_id']?.toString() == postId) {
+            final copy = Map<String, dynamic>.from(p);
+            final comments = List<dynamic>.from(copy['comments'] ?? []).map((c) {
+              if (c is Map && c['_id']?.toString() == commentId) {
+                return {
+                  ...Map<String, dynamic>.from(c),
+                  'text': newText,
+                  'isEdited': true,
+                };
+              }
+              return c;
+            }).toList();
+            copy['comments'] = comments;
+            return copy;
+          }
+          return p;
+        }).toList();
+        state = state.copyWith(
+          posts: updatedPosts,
+          filteredPosts: _applyFilters(
+            updatedPosts,
+            query: state.searchQuery,
+            mediaOnly: state.showMediaOnly,
+          ),
+        );
+        await _cacheBox?.put('updates_feed_cache', jsonEncode(updatedPosts));
         return true;
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint("Edit Comment Error: $e");
+    }
+    return false;
+  }
+
+  Future<bool> deleteComment(String postId, String commentId) async {
+    try {
+      final res =
+          await _api.delete('/api/updates/$postId/comments/$commentId');
+      if (res['success'] == true && mounted) {
+        final updatedPosts = state.posts.map((p) {
+          if (p is Map && p['_id']?.toString() == postId) {
+            final copy = Map<String, dynamic>.from(p);
+            final comments = List<dynamic>.from(copy['comments'] ?? [])
+              ..removeWhere(
+                  (c) => c is Map && c['_id']?.toString() == commentId);
+            copy['comments'] = comments;
+            copy['commentsCount'] = comments.length;
+            return copy;
+          }
+          return p;
+        }).toList();
+        state = state.copyWith(
+          posts: updatedPosts,
+          filteredPosts: _applyFilters(
+            updatedPosts,
+            query: state.searchQuery,
+            mediaOnly: state.showMediaOnly,
+          ),
+        );
+        await _cacheBox?.put('updates_feed_cache', jsonEncode(updatedPosts));
+        return true;
+      }
+    } catch (e) {
+      debugPrint("Delete Comment Error: $e");
+    }
     return false;
   }
 
   Future<void> toggleLike(String postId) async {
-    final index = state.filteredPosts.indexWhere((p) => p['_id'] == postId);
-    if (index == -1) return;
+    if (_likingPostIds.contains(postId)) return;
+    final masterIndex = state.posts.indexWhere((p) => p['_id'] == postId);
+    if (masterIndex == -1) return;
 
-    final updatedPosts = List<dynamic>.from(state.filteredPosts);
-    final post = Map<String, dynamic>.from(updatedPosts[index]);
-    
-    bool isLiked = post['isLikedByMe'] == true;
-    post['isLikedByMe'] = !isLiked;
-    
-    List likes = List.from(post['likes'] ?? []);
-    if (!isLiked) {
-      likes.add('dummy_id');
-    } else if (likes.isNotEmpty) {
-      likes.removeLast();
+    _likingPostIds.add(postId);
+    final myId = state.currentUserId ?? await _authService.currentUserId ?? '';
+    if (!mounted) {
+      _likingPostIds.remove(postId);
+      return;
     }
-    post['likes'] = likes;
-    updatedPosts[index] = post;
 
-    state = state.copyWith(filteredPosts: updatedPosts);
+    void applyToggle(bool targetLiked) {
+      final idx = state.posts.indexWhere((p) => p['_id'] == postId);
+      if (idx == -1) return;
+      final updatedMaster = List<dynamic>.from(state.posts);
+      final post = Map<String, dynamic>.from(updatedMaster[idx]);
+      post['isLikedByMe'] = targetLiked;
+      final List<dynamic> likes = List<dynamic>.from(post['likes'] ?? []);
+      if (targetLiked) {
+        if (myId.isNotEmpty && !likes.any((id) => id.toString() == myId)) {
+          likes.add(myId);
+        }
+      } else {
+        likes.removeWhere((id) => id.toString() == myId);
+      }
+      post['likes'] = likes;
+      post['likesCount'] = likes.length;
+      updatedMaster[idx] = post;
+      state = state.copyWith(
+        posts: updatedMaster,
+        filteredPosts: _applyFilters(
+          updatedMaster,
+          query: state.searchQuery,
+          mediaOnly: state.showMediaOnly,
+        ),
+      );
+    }
+
+    final bool wasLiked = state.posts[masterIndex]['isLikedByMe'] == true;
+    applyToggle(!wasLiked);
 
     try {
-      await _api.put('/api/updates/$postId/like', {});
-    } catch (e) {}
+      final res = await _api.put('/api/updates/$postId/like', {});
+      if (mounted && res['data'] is Map) {
+        final serverLiked = res['data']['isLikedByMe'];
+        if (serverLiked is bool && serverLiked != !wasLiked) {
+          applyToggle(serverLiked);
+        }
+      }
+      await _cacheBox?.put('updates_feed_cache', jsonEncode(state.posts));
+    } catch (e) {
+      if (mounted) applyToggle(wasLiked);
+    } finally {
+      _likingPostIds.remove(postId);
+    }
+  }
+
+  MediaType _imageMediaType(String filename) {
+    final lower = filename.toLowerCase();
+    if (lower.endsWith('.png')) return MediaType('image', 'png');
+    if (lower.endsWith('.webp')) return MediaType('image', 'webp');
+    return MediaType('image', 'jpeg');
   }
 
   Future<String?> createPost(String text, List<XFile>? images) async {
-    if (state.isPosting) return null; 
+    if (state.isPosting) return "Upload already in progress.";
 
     state = state.copyWith(isPosting: true);
     try {
-      final token = await _authService.getToken();
-      var request = http.MultipartRequest('POST', Uri.parse('${AppConfig.baseUrl}/api/updates'));
-      request.headers['auth-token'] = token ?? '';
-      request.fields['text'] = text;
-
-      if (images != null && images.isNotEmpty) {
-        for (var img in images) {
-          if (kIsWeb) {
-            var bytes = await img.readAsBytes();
-            request.files.add(http.MultipartFile.fromBytes('media', bytes, filename: img.name));
-          } else {
-            request.files.add(await http.MultipartFile.fromPath('media', img.path));
+      await _api.multipart(
+        'POST',
+        '/api/updates',
+        fields: {'text': text},
+        buildFiles: () async {
+          final files = <http.MultipartFile>[];
+          if (images != null && images.isNotEmpty) {
+            for (final img in images) {
+              final contentType = _imageMediaType(img.name);
+              if (kIsWeb) {
+                final bytes = await img.readAsBytes();
+                files.add(http.MultipartFile.fromBytes(
+                  'media',
+                  bytes,
+                  filename: img.name,
+                  contentType: contentType,
+                ));
+              } else {
+                files.add(await http.MultipartFile.fromPath(
+                  'media',
+                  img.path,
+                  filename: img.name,
+                  contentType: contentType,
+                ));
+              }
+            }
           }
-        }
-      }
+          return files;
+        },
+      );
 
-      var response = await request.send().timeout(const Duration(seconds: 30));
-      state = state.copyWith(isPosting: false);
-
-      if (response.statusCode == 201 || response.statusCode == 200) {
-        loadData(silent: true);
-        return null; 
-      } else {
-        return "Failed to post update.";
-      }
-    } catch (e) {
-      state = state.copyWith(isPosting: false);
-      if (e.toString().contains('Timeout')) return "Request timed out. Please check your network.";
+      if (mounted) state = state.copyWith(isPosting: false);
+      loadData(silent: true);
+      return null;
+    } on ApiException catch (e) {
+      if (mounted) state = state.copyWith(isPosting: false);
+      return e.message;
+    } catch (_) {
+      if (mounted) state = state.copyWith(isPosting: false);
       return "Connection error.";
     }
   }
 
   Future<bool> deletePost(String postId) async {
-    state = state.copyWith(isLoading: true);
     try {
       await _api.delete('/api/updates/$postId');
-      
-      final updatedPosts = state.posts.where((p) => p['_id'] != postId).toList();
-      await _cacheBox.put('updates_feed_cache', jsonEncode(updatedPosts));
+      if (!mounted) return true;
 
-      await loadData(silent: true);
+      final updatedPosts =
+          state.posts.where((p) => p['_id'] != postId).toList();
+      state = state.copyWith(
+        posts: updatedPosts,
+        filteredPosts: _applyFilters(
+          updatedPosts,
+          query: state.searchQuery,
+          mediaOnly: state.showMediaOnly,
+        ),
+      );
+      await _cacheBox?.put('updates_feed_cache', jsonEncode(updatedPosts));
       return true;
     } catch (e) {
-      state = state.copyWith(isLoading: false);
       return false;
     }
   }
 }
 
-final updatesProvider = StateNotifierProvider.autoDispose<UpdatesNotifier, UpdatesState>((ref) {
+final updatesProvider =
+    StateNotifierProvider<UpdatesNotifier, UpdatesState>((ref) {
   return UpdatesNotifier();
 });

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 class LandingScreen extends StatelessWidget {
   const LandingScreen({super.key});
@@ -13,16 +12,7 @@ class LandingScreen extends StatelessWidget {
   }
 
   Future<void> _handleProceed(BuildContext context) async {
-    final prefs = await SharedPreferences.getInstance();
-    final hasSeen = prefs.getBool('has_seen_notification_prompt') ?? false;
-    
-    if (!context.mounted) return;
-
-    if (!hasSeen) {
-      context.go('/notification_permission', extra: '/login');
-    } else {
-      context.go('/login');
-    }
+    context.go('/login');
   }
 
   @override
@@ -107,11 +97,19 @@ class LandingScreen extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 30),
                                 Wrap(
-                                  spacing: 16, runSpacing: 16,
-                                  alignment: isDesktop ? WrapAlignment.start : WrapAlignment.center,
+                                  spacing: 16,
+                                  runSpacing: 16,
+                                  alignment: isDesktop
+                                      ? WrapAlignment.start
+                                      : WrapAlignment.center,
                                   children: [
-                                    _storeButton(Icons.android, "GET IT ON", "Google Play", () => _launchUrl("https://play.google.com/store/apps/details?id=com.ascon.app")),
-                                    _storeButton(Icons.apple, "Download on the", "App Store", () => _launchUrl("https://apps.apple.com/app/idYOUR_APP_ID")),
+                                    _storeButton(
+                                      Icons.android,
+                                      "GET IT ON",
+                                      "Google Play",
+                                      () => _launchUrl(
+                                          "https://play.google.com/store/apps/details?id=com.ascon.app"),
+                                    ),
                                   ],
                                 )
                               ],

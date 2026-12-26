@@ -1,17 +1,15 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart'; 
-import 'package:google_fonts/google_fonts.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:flutter_staggered_animations/flutter_staggered_animations.dart'; 
+import 'package:ascon_mobile/config/theme.dart';
 
-import '../viewmodels/directory_view_model.dart'; 
 import '../services/auth_service.dart';
-import '../services/api_client.dart';
-import '../widgets/shimmer_utils.dart'; 
-import '../widgets/robust_avatar.dart'; 
-import 'alumni_detail_screen.dart';
-import 'chat_screen.dart';
+import '../viewmodels/directory_view_model.dart';
+import '../widgets/pulsing_online_dot.dart';
+import '../widgets/robust_avatar.dart';
+import '../widgets/shimmer_utils.dart';
+
+typedef AlumniMap = Map<String, dynamic>;
 
 class DirectoryScreen extends ConsumerStatefulWidget {
   const DirectoryScreen({super.key});
@@ -22,162 +20,206 @@ class DirectoryScreen extends ConsumerStatefulWidget {
 
 class _DirectoryScreenState extends ConsumerState<DirectoryScreen> {
   final AuthService _authService = AuthService();
-  final ApiClient _api = ApiClient(); 
-  
   final TextEditingController _searchController = TextEditingController();
-  
+  final ScrollController _scrollController = ScrollController();
+
   String? _myUserId;
-  final List<String> _filters = ["All", "Classmates"];
-  
-  final Set<String> _expandedSections = {}; 
+  bool _onlineOnly = false;
+  bool _isGridView = true;
+  String? _selectedYear;
 
   @override
   void initState() {
     super.initState();
     _getMyId();
+    _scrollController.addListener(_onScroll);
   }
 
   Future<void> _getMyId() async {
-    _myUserId = await _authService.currentUserId;
-    if (mounted) setState(() {});
+    final id = await _authService.currentUserId;
+    if (mounted) setState(() => _myUserId = id);
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 320) {
+      ref.read(directoryProvider.notifier).loadMore();
+    }
   }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  void _toggleSection(String year) {
-    setState(() {
-      if (_expandedSections.contains(year)) {
-        _expandedSections.remove(year);
-      } else {
-        _expandedSections.add(year);
-      }
+  void _openProfile(Map<String, dynamic> user) {
+    context.push('/alumni_detail', extra: {'alumniData': user});
+  }
+
+  void _openChat(Map<String, dynamic> user) {
+    final String userId = (user['userId'] ?? user['_id'] ?? '').toString();
+    if (userId.isEmpty) return;
+    context.push('/chat_detail', extra: {
+      'conversationId': null,
+      'receiverId': userId,
+      'receiverName': user['fullName']?.toString() ?? 'Alumni Member',
+      'receiverProfilePic': user['profilePicture']?.toString(),
+      'isOnline': user['isOnline'] == true,
+      'lastSeen': user['lastSeen']?.toString(),
+      'isGroup': false,
+      'groupId': null,
     });
   }
 
-  BoxDecoration _getUnifiedCardDecoration(BuildContext context, bool isDark) {
-    return BoxDecoration(
-      color: Theme.of(context).cardColor,
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(
-        color: isDark ? Colors.white.withOpacity(0.08) : Colors.grey.withOpacity(0.2), 
-        width: 1
-      ),
-      boxShadow: [
-        if (!isDark) 
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04), 
-            blurRadius: 8, 
-            offset: const Offset(0, 3)
-          )
-      ],
-    );
+  String _extractCleanFirstName(String? rawName) {
+    final trimmed = (rawName ?? '').trim();
+    if (trimmed.isEmpty) return "Peer";
+    final firstToken = trimmed.split(RegExp(r'\s+')).first;
+    final cleaned = firstToken.replaceAll(RegExp(r'[,.;:]+$'), '').trim();
+    return cleaned.isNotEmpty ? cleaned : "Peer";
   }
 
-  void _showMutualConnectionsSheet(BuildContext context, List<dynamic> mutuals) {
+  void _showMutualConnectionsSheet(
+    BuildContext context,
+    List<dynamic> mutuals,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardColor = Theme.of(context).cardColor;
+    final primaryColor = Theme.of(context).primaryColor;
+    final accentColor = isDark ? const Color(0xFF34D399) : primaryColor;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subTextColor = isDark ? Colors.grey[400]! : const Color(0xFF64748B);
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : const Color(0xFFE2E8F0);
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent, 
-      builder: (context) {
+      useRootNavigator: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
         return Container(
-          height: MediaQuery.of(context).size.height * 0.5,
+          height: MediaQuery.sizeOf(sheetCtx).height * 0.55,
           decoration: BoxDecoration(
-            color: Theme.of(context).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            color: cardColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
           ),
           child: Column(
             children: [
               const SizedBox(height: 12),
               Container(
-                width: 40, height: 4,
+                width: 38,
+                height: 4,
                 decoration: BoxDecoration(
-                  color: Colors.grey.withOpacity(0.3), 
-                  borderRadius: BorderRadius.circular(2)
+                  color: isDark ? Colors.white24 : const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(2),
                 ),
               ),
-              const SizedBox(height: 16),
-              Text("Mutual Connections", style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              Divider(color: Colors.grey.withOpacity(0.1)),
-              
+              const SizedBox(height: 14),
+              Text(
+                "Mutual Connections (${mutuals.length})",
+                style: AppFonts.display(
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w800,
+                  color: textColor,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Divider(height: 1, color: borderColor),
               Expanded(
-                child: ListView.builder(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: mutuals.length,
-                  itemBuilder: (context, index) {
-                    final mutual = mutuals[index] is Map ? Map<String, dynamic>.from(mutuals[index]) : <String, dynamic>{};
-                    
-                    return InkWell(
-                      onTap: () {
-                        Navigator.pop(context);
-                        Navigator.of(context, rootNavigator: true).push(
-                          MaterialPageRoute(
-                            builder: (_) => AlumniDetailScreen(alumniData: mutual)
-                          )
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        child: Row(
-                          children: [
-                            RobustAvatar(imageUrl: mutual['profilePicture'] ?? '', radius: 22),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                mutual['fullName'] ?? 'Alumni', 
-                                style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 14)
-                              )
-                            ),
-                            Icon(Icons.chevron_right, color: Colors.grey[400], size: 20),
-                          ],
+                child: SafeArea(
+                  top: false,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    itemCount: mutuals.length,
+                    separatorBuilder: (_, __) => Divider(
+                      height: 1,
+                      indent: 72,
+                      endIndent: 16,
+                      color: borderColor,
+                    ),
+                    itemBuilder: (_, index) {
+                      final mutual = mutuals[index] is Map
+                          ? AlumniMap.from(mutuals[index] as Map)
+                          : <String, dynamic>{};
+                      final String mutualName =
+                          mutual['fullName']?.toString().trim() ??
+                              'Alumni Member';
+                      final String job =
+                          (mutual['jobTitle'] ?? '').toString().trim();
+                      final String org =
+                          (mutual['organization'] ?? '').toString().trim();
+                      final String subtitle = job.isNotEmpty && org.isNotEmpty
+                          ? "$job • $org"
+                          : (job.isNotEmpty ? job : org);
+
+                      return ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 4,
                         ),
-                      ),
-                    );
-                  },
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          _openProfile(mutual);
+                        },
+                        leading: RobustAvatar(
+                          imageUrl: mutual['profilePicture']?.toString() ?? '',
+                          name: mutualName,
+                          radius: 22,
+                          isDark: isDark,
+                        ),
+                        title: Text(
+                          mutualName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppFonts.text(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14.5,
+                            color: textColor,
+                          ),
+                        ),
+                        subtitle: subtitle.isNotEmpty
+                            ? Text(
+                                subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppFonts.text(
+                                  fontSize: 12,
+                                  color: subTextColor,
+                                ),
+                              )
+                            : null,
+                        trailing: IconButton(
+                          tooltip: "Message",
+                          onPressed: () {
+                            Navigator.pop(sheetCtx);
+                            _openChat(mutual);
+                          },
+                          style: IconButton.styleFrom(
+                            backgroundColor: const Color(0xFF10B981)
+                                .withValues(alpha: isDark ? 0.16 : 0.10),
+                          ),
+                          icon: Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 17,
+                            color: accentColor,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ],
           ),
         );
-      }
-    );
-  }
-
-  // ✅ NEW: Extract just the scrollable filters
-  Widget _buildScrollableFilters(DirectoryState state, DirectoryNotifier notifier, Color primaryColor, bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: _filters.map((filter) {
-            final bool isSelected = state.activeFilter == filter;
-
-            return Padding(
-              padding: const EdgeInsets.only(right: 8.0),
-              child: ChoiceChip(
-                label: Text(filter),
-                selected: isSelected,
-                selectedColor: primaryColor.withOpacity(0.15),
-                backgroundColor: isDark ? Colors.grey[800] : Colors.white,
-                side: BorderSide(color: isDark ? Colors.grey[700]! : Colors.grey[300]!, width: 0.5),
-                labelStyle: GoogleFonts.inter(
-                  color: isSelected ? primaryColor : Colors.grey[600],
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                  fontSize: 13
-                ),
-                onSelected: (val) {
-                  if (val) notifier.setFilter(filter);
-                },
-              ),
-            );
-          }).toList(),
-        ),
-      ),
+      },
     );
   }
 
@@ -190,466 +232,1183 @@ class _DirectoryScreenState extends ConsumerState<DirectoryScreen> {
     final scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
     final cardColor = Theme.of(context).cardColor;
     final primaryColor = Theme.of(context).primaryColor;
-    final textColor = Theme.of(context).textTheme.bodyLarge?.color;
+    final accentColor = isDark ? const Color(0xFF34D399) : primaryColor;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subTextColor = isDark ? Colors.grey[400]! : const Color(0xFF64748B);
+    final subtleFill =
+        isDark ? const Color(0xFF232D29) : const Color(0xFFF1F5F9);
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : const Color(0xFFE2E8F0);
 
-    if (_searchController.text.isNotEmpty && !_expandedSections.contains("search_active")) {
-       _expandedSections.addAll(state.groupedAlumni.keys);
-       _expandedSections.add("search_active"); 
-    } else if (_searchController.text.isEmpty && _expandedSections.contains("search_active")) {
-       _expandedSections.clear(); 
+    final String trimmedSearch = _searchController.text.trim();
+
+    // Base alumni list (excluding current user)
+    final List<AlumniMap> baseAlumni = state.searchResults
+        .whereType()
+        .map((e) => AlumniMap.from(e))
+        .where((u) {
+      final uid = (u['userId'] ?? u['_id'] ?? '').toString();
+      return uid.isNotEmpty && uid != _myUserId;
+    }).toList();
+
+    final int onlineCount =
+        baseAlumni.where((u) => u['isOnline'] == true).length;
+
+    // Collect distinct 4-digit graduation years for quick-filter pills
+    final Set<String> availableYearsSet = {};
+    for (final u in baseAlumni) {
+      final y = (u['yearOfAttendance'] ?? '').toString().trim();
+      if (RegExp(r'^\d{4}$').hasMatch(y)) availableYearsSet.add(y);
     }
+    final List<String> availableYears = availableYearsSet.toList()
+      ..sort((a, b) => b.compareTo(a));
 
-    final sortedKeys = state.groupedAlumni.keys.toList();
+    final String? effectiveSelectedYear =
+        (_selectedYear != null && availableYearsSet.contains(_selectedYear))
+            ? _selectedYear
+            : null;
 
-    Widget content;
-
-    if (state.isLoadingDirectory && sortedKeys.isEmpty) {
-      content = const DirectorySkeleton();
-    } 
-    else if (sortedKeys.isEmpty && !state.isLoadingDirectory) {
-      content = RefreshIndicator(
-        onRefresh: () async => await notifier.loadDirectory(),
-        child: SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          child: SizedBox(
-            height: MediaQuery.of(context).size.height * 0.6,
-            child: Column(
-              children: [
-                _buildScrollableFilters(state, notifier, primaryColor, isDark),
-                Expanded(child: _buildEmptyState(context, "No alumni found.")),
-              ],
-            )
-          ),
-        ),
-      );
-    } 
-    else {
-      List<Map<String, dynamic>> flattenedList = [];
-      
-      // ✅ Inject Filters as the first scrollable item
-      flattenedList.add({'type': 'filters'});
-
-      final bool showHighlights = state.smartMatches.isNotEmpty && _searchController.text.isEmpty && state.activeFilter == "All";
-      if (showHighlights) {
-        final matches = state.smartMatches.where((u) {
-            final uid = u['userId'] ?? u['_id'] ?? '';
-            return uid != _myUserId && uid.isNotEmpty;
-        }).toList();
-
-        if (matches.isNotEmpty) {
-          flattenedList.add({
-            'type': 'highlights',
-            'data': matches
-          });
-        }
+    // Apply instant Online + Year refinements on top of backend list
+    final List<AlumniMap> visibleAlumni = baseAlumni.where((u) {
+      if (_onlineOnly && u['isOnline'] != true) return false;
+      if (effectiveSelectedYear != null) {
+        final y = (u['yearOfAttendance'] ?? '').toString().trim();
+        if (y != effectiveSelectedYear) return false;
       }
+      return true;
+    }).toList();
 
-      for (String year in sortedKeys) {
-        final users = (state.groupedAlumni[year] ?? []).where((u) {
-            final uid = u['userId'] ?? u['_id'] ?? '';
-            return uid != _myUserId && uid.isNotEmpty;
-        }).toList();
+    // Smart Matches spotlight (shown on main All view when not actively filtering)
+    final List<AlumniMap> smartMatches = state.smartMatches
+        .whereType()
+        .map((e) => AlumniMap.from(e))
+        .where((u) {
+      final uid = (u['userId'] ?? u['_id'] ?? '').toString();
+      return uid.isNotEmpty && uid != _myUserId;
+    }).toList();
 
-        if (users.isEmpty) continue; 
+    final bool showSpotlight = smartMatches.isNotEmpty &&
+        trimmedSearch.isEmpty &&
+        state.activeFilter == "All" &&
+        !_onlineOnly &&
+        effectiveSelectedYear == null;
 
-        flattenedList.add({
-          'type': 'header', 
-          'year': year, 
-          'count': users.length
-        });
-        
-        if (_expandedSections.contains(year)) {
-          flattenedList.add({
-            'type': 'user_grid', 
-            'data': users
-          });
-        }
-      }
-
-      content = RefreshIndicator(
-        onRefresh: () async => await notifier.loadDirectory(),
-        child: AnimationLimiter(
-          child: ListView.builder(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.only(bottom: 40),
-            itemCount: flattenedList.length, 
-            itemBuilder: (context, index) {
-              final item = flattenedList[index];
-              Widget listItem;
-
-              if (item['type'] == 'filters') {
-                listItem = _buildScrollableFilters(state, notifier, primaryColor, isDark);
-              }
-              else if (item['type'] == 'highlights') {
-                listItem = _buildHighlightHorizon(item['data'], context, isDark);
-              }
-              else if (item['type'] == 'header') {
-                listItem = _buildYearHeader(
-                  item['year'], 
-                  item['count'], 
-                  primaryColor, 
-                  isDark, 
-                  _expandedSections.contains(item['year'])
-                );
-              } 
-              else if (item['type'] == 'user_grid') {
-                final List<dynamic> gridUsers = item['data'];
-                listItem = Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  child: GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2, 
-                      mainAxisExtent: 280,
-                      crossAxisSpacing: 12,
-                      mainAxisSpacing: 12,
-                    ),
-                    itemCount: gridUsers.length,
-                    itemBuilder: (context, gridIndex) {
-                      final userMap = gridUsers[gridIndex] is Map ? Map<String, dynamic>.from(gridUsers[gridIndex]) : <String, dynamic>{};
-                      return _buildGridAlumniCard(userMap, context, isDark, primaryColor);
-                    },
-                  ),
-                );
-              } else {
-                listItem = const SizedBox.shrink();
-              }
-
-              return AnimationConfiguration.staggeredList(
-                position: index,
-                duration: const Duration(milliseconds: 375),
-                child: SlideAnimation(
-                  verticalOffset: 50.0,
-                  child: FadeInAnimation(
-                    child: listItem,
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      );
-    }
+    final double textScale =
+        MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.35);
+    final double gridCardHeight = 252.0 * textScale;
 
     return Scaffold(
       backgroundColor: scaffoldBg,
       body: SafeArea(
+        bottom: false,
         child: Column(
           children: [
-            // ✅ PINNED HEADER AND SEARCH BAR
+            // 1. COMPACT CONTENT-FIRST SEARCH BAR (Centered to 1180px on Desktop)
             Container(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+              width: double.infinity,
               decoration: BoxDecoration(
                 color: cardColor,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.05), 
-                    blurRadius: 10, 
-                    offset: const Offset(0, 4)
-                  )
-                ]
+                border: Border(bottom: BorderSide(color: borderColor)),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text("Directory", style: GoogleFonts.inter(fontSize: 28, fontWeight: FontWeight.w900, color: textColor)),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: _searchController,
-                    onChanged: (val) => notifier.onSearchChanged(val),
-                    style: GoogleFonts.inter(),
-                    decoration: InputDecoration(
-                      hintText: "Search name, role...",
-                      hintStyle: GoogleFonts.inter(color: Colors.grey[500]),
-                      prefixIcon: Icon(Icons.search, color: Colors.grey[400]),
-                      filled: true,
-                      fillColor: isDark ? Colors.grey[800] : Colors.grey[100],
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                      suffixIcon: _searchController.text.isNotEmpty 
-                        ? IconButton(
-                            icon: const Icon(Icons.close, size: 20),
-                            onPressed: () {
-                              _searchController.clear();
-                              notifier.onSearchChanged("");
+              child: Align(
+                alignment: Alignment.center,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1180),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _searchController,
+                            builder: (context, value, _) {
+                              return TextField(
+                                controller: _searchController,
+                                onChanged: (val) {
+                                  if (_selectedYear != null) {
+                                    setState(() => _selectedYear = null);
+                                  }
+                                  notifier.onSearchChanged(val);
+                                },
+                                style: AppFonts.text(
+                                  fontSize: 14,
+                                  color: textColor,
+                                ),
+                                decoration: InputDecoration(
+                                  hintText: "Search alumni, role, org, year...",
+                                  hintStyle: AppFonts.text(
+                                    color: subTextColor,
+                                    fontSize: 13.5,
+                                  ),
+                                  prefixIcon: Icon(
+                                    Icons.search_rounded,
+                                    color: accentColor,
+                                    size: 20,
+                                  ),
+                                  filled: true,
+                                  fillColor: subtleFill,
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(28),
+                                    borderSide: BorderSide(color: borderColor),
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(28),
+                                    borderSide: BorderSide(color: borderColor),
+                                  ),
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(28),
+                                    borderSide: BorderSide(
+                                      color: accentColor,
+                                      width: 1.4,
+                                    ),
+                                  ),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 11,
+                                  ),
+                                  suffixIcon: value.text.isNotEmpty
+                                      ? IconButton(
+                                          icon: Icon(
+                                            Icons.close_rounded,
+                                            size: 18,
+                                            color: subTextColor,
+                                          ),
+                                          onPressed: () {
+                                            _searchController.clear();
+                                            notifier.onSearchChanged("");
+                                          },
+                                        )
+                                      : null,
+                                ),
+                              );
                             },
-                          )
-                        : null,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: _isGridView
+                              ? "Switch to List View"
+                              : "Switch to Grid View",
+                          child: Material(
+                            color: subtleFill,
+                            shape: CircleBorder(
+                              side: BorderSide(color: borderColor),
+                            ),
+                            child: InkWell(
+                              onTap: () =>
+                                  setState(() => _isGridView = !_isGridView),
+                              customBorder: const CircleBorder(),
+                              child: SizedBox(
+                                width: 42,
+                                height: 42,
+                                child: Icon(
+                                  _isGridView
+                                      ? Icons.view_agenda_outlined
+                                      : Icons.grid_view_rounded,
+                                  color: accentColor,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+            // 2. SCROLLABLE MODERN DISCOVERY FEED
+            Expanded(
+              child: state.isLoadingDirectory && baseAlumni.isEmpty
+                  ? const DirectorySkeleton()
+                  : LayoutBuilder(
+                      builder: (context, constraints) {
+                        final double horizontalPad =
+                            constraints.maxWidth > 1180
+                                ? ((constraints.maxWidth - 1180) / 2) + 16
+                                : 16;
+                        final double effectiveWidth =
+                            constraints.maxWidth.clamp(0.0, 1180.0);
+                        final int crossAxisCount = effectiveWidth >= 1000
+                            ? 4
+                            : (effectiveWidth >= 680 ? 3 : 2);
+
+                        return RefreshIndicator(
+                          onRefresh: () async => await notifier.refresh(),
+                          color: accentColor,
+                          child: CustomScrollView(
+                            controller: _scrollController,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            slivers: [
+                              // A. FILTER PILLS + CLASS YEAR STRIP
+                              SliverToBoxAdapter(
+                                child: _buildFilterRail(
+                                  state: state,
+                                  notifier: notifier,
+                                  availableYears: availableYears,
+                                  selectedYear: effectiveSelectedYear,
+                                  onlineCount: onlineCount,
+                                  horizontalPad: horizontalPad,
+                                  accentColor: accentColor,
+                                  primaryColor: primaryColor,
+                                  borderColor: borderColor,
+                                  isDark: isDark,
+                                ),
+                              ),
+
+                              // B. SMART MATCHES SPOTLIGHT
+                              if (showSpotlight)
+                                SliverToBoxAdapter(
+                                  child: _buildSpotlightSection(
+                                    smartMatches: smartMatches,
+                                    cardHeight: gridCardHeight,
+                                    crossAxisCount: crossAxisCount,
+                                    horizontalPad: horizontalPad,
+                                    isDark: isDark,
+                                    cardColor: cardColor,
+                                    textColor: textColor,
+                                    subTextColor: subTextColor,
+                                    subtleFill: subtleFill,
+                                    borderColor: borderColor,
+                                    primaryColor: primaryColor,
+                                    accentColor: accentColor,
+                                  ),
+                                ),
+
+                              // C. DIRECTORY SECTION HEADER
+                              SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    horizontalPad,
+                                    showSpotlight ? 12 : 16,
+                                    horizontalPad,
+                                    10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        effectiveSelectedYear != null
+                                            ? "Class of $effectiveSelectedYear"
+                                            : (_onlineOnly
+                                                ? "Online Right Now"
+                                                : (state.activeFilter ==
+                                                        "Classmates"
+                                                    ? "Your Classmates"
+                                                    : (trimmedSearch.isNotEmpty
+                                                        ? "Search Results"
+                                                        : "Explore Alumni"))),
+                                        style: AppFonts.display(
+                                          fontSize: 16.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: textColor,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF10B981)
+                                              .withValues(
+                                                  alpha: isDark ? 0.16 : 0.10),
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                        child: Text(
+                                          "${visibleAlumni.length}",
+                                          style: AppFonts.text(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w800,
+                                            color: accentColor,
+                                          ),
+                                        ),
+                                      ),
+                                      const Spacer(),
+                                      if (_onlineOnly ||
+                                          effectiveSelectedYear != null ||
+                                          state.activeFilter != "All")
+                                        GestureDetector(
+                                          onTap: () {
+                                            setState(() {
+                                              _onlineOnly = false;
+                                              _selectedYear = null;
+                                            });
+                                            if (state.activeFilter != "All") {
+                                              notifier.setFilter("All");
+                                            }
+                                          },
+                                          child: Text(
+                                            "Reset",
+                                            style: AppFonts.text(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: accentColor,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+
+                              // D. EMPTY STATE OR GRID / LIST CARDS
+                              if (visibleAlumni.isEmpty)
+                                SliverFillRemaining(
+                                  hasScrollBody: false,
+                                  child: _buildEmptyState(
+                                    message: state.errorMessage ??
+                                        (_onlineOnly
+                                            ? "No alumni are online right now."
+                                            : "No alumni match your filter."),
+                                    subTextColor: subTextColor,
+                                    accentColor: accentColor,
+                                    showReset: _onlineOnly ||
+                                        effectiveSelectedYear != null ||
+                                        trimmedSearch.isNotEmpty ||
+                                        state.activeFilter != "All",
+                                    onReset: () {
+                                      _searchController.clear();
+                                      setState(() {
+                                        _onlineOnly = false;
+                                        _selectedYear = null;
+                                      });
+                                      notifier.onSearchChanged("");
+                                      if (state.activeFilter != "All") {
+                                        notifier.setFilter("All");
+                                      }
+                                    },
+                                  ),
+                                )
+                              else if (_isGridView)
+                                SliverPadding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: horizontalPad,
+                                  ),
+                                  sliver: SliverGrid(
+                                    delegate: SliverChildBuilderDelegate(
+                                      (context, index) => _buildDiscoveryCard(
+                                        user: visibleAlumni[index],
+                                        isDark: isDark,
+                                        cardColor: cardColor,
+                                        textColor: textColor,
+                                        subTextColor: subTextColor,
+                                        subtleFill: subtleFill,
+                                        borderColor: borderColor,
+                                        primaryColor: primaryColor,
+                                        accentColor: accentColor,
+                                      ),
+                                      childCount: visibleAlumni.length,
+                                    ),
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: crossAxisCount,
+                                      mainAxisExtent: gridCardHeight,
+                                      crossAxisSpacing: 12,
+                                      mainAxisSpacing: 12,
+                                    ),
+                                  ),
+                                )
+                              else
+                                SliverPadding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: horizontalPad,
+                                  ),
+                                  sliver: SliverList(
+                                    delegate: SliverChildBuilderDelegate(
+                                      (context, index) => _buildExecutiveRow(
+                                        user: visibleAlumni[index],
+                                        isDark: isDark,
+                                        cardColor: cardColor,
+                                        textColor: textColor,
+                                        subTextColor: subTextColor,
+                                        subtleFill: subtleFill,
+                                        borderColor: borderColor,
+                                        primaryColor: primaryColor,
+                                        accentColor: accentColor,
+                                      ),
+                                      childCount: visibleAlumni.length,
+                                    ),
+                                  ),
+                                ),
+
+                              // E. PAGINATION FOOTER
+                              if (state.hasMore)
+                                SliverToBoxAdapter(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 20,
+                                    ),
+                                    child: Center(
+                                      child: state.isLoadingMore
+                                          ? SizedBox(
+                                              width: 24,
+                                              height: 24,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2.5,
+                                                color: accentColor,
+                                              ),
+                                            )
+                                          : OutlinedButton.icon(
+                                              onPressed: notifier.loadMore,
+                                              icon: Icon(
+                                                Icons.expand_more_rounded,
+                                                color: accentColor,
+                                              ),
+                                              label: Text(
+                                                "Load More Alumni",
+                                                style: AppFonts.text(
+                                                  fontWeight: FontWeight.w800,
+                                                  color: accentColor,
+                                                ),
+                                              ),
+                                              style: OutlinedButton.styleFrom(
+                                                side: BorderSide(
+                                                  color: accentColor.withValues(
+                                                    alpha: 0.45,
+                                                  ),
+                                                ),
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(20),
+                                                ),
+                                              ),
+                                            ),
+                                    ),
+                                  ),
+                                ),
+
+                              const SliverPadding(
+                                padding: EdgeInsets.only(bottom: 100),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilterRail({
+    required DirectoryState state,
+    required DirectoryNotifier notifier,
+    required List<String> availableYears,
+    required String? selectedYear,
+    required int onlineCount,
+    required double horizontalPad,
+    required Color accentColor,
+    required Color primaryColor,
+    required Color borderColor,
+    required bool isDark,
+  }) {
+    Widget buildPill({
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+      IconData? icon,
+      Color? activeColor,
+      bool showLiveDot = false,
+    }) {
+      final Color fill = activeColor ?? primaryColor;
+      return GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7.5),
+          decoration: BoxDecoration(
+            color: selected
+                ? fill
+                : (isDark ? const Color(0xFF18201D) : Colors.white),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: selected ? fill : borderColor,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (showLiveDot) ...[
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: selected ? Colors.white : const Color(0xFF10B981),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ] else if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 14.5,
+                  color: selected
+                      ? Colors.white
+                      : (activeColor ?? accentColor),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: AppFonts.text(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: selected
+                      ? Colors.white
+                      : (isDark ? Colors.grey[200] : const Color(0xFF334155)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.fromLTRB(horizontalPad, 12, horizontalPad, 4),
+          child: Row(
+            children: [
+              buildPill(
+                label: "All",
+                icon: Icons.public_rounded,
+                selected: state.activeFilter == "All" && !_onlineOnly,
+                onTap: () {
+                  setState(() => _onlineOnly = false);
+                  notifier.setFilter("All");
+                },
+              ),
+              const SizedBox(width: 8),
+              buildPill(
+                label: "Classmates",
+                icon: Icons.school_rounded,
+                selected: state.activeFilter == "Classmates",
+                onTap: () {
+                  setState(() => _selectedYear = null);
+                  notifier.setFilter("Classmates");
+                },
+              ),
+              const SizedBox(width: 8),
+              buildPill(
+                label:
+                    onlineCount > 0 ? "Online • $onlineCount" : "Online Now",
+                showLiveDot: true,
+                activeColor: const Color(0xFF10B981),
+                selected: _onlineOnly,
+                onTap: () => setState(() => _onlineOnly = !_onlineOnly),
+              ),
+            ],
+          ),
+        ),
+        if (availableYears.length > 1 && state.activeFilter != "Classmates")
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.fromLTRB(horizontalPad, 6, horizontalPad, 4),
+            child: Row(
+              children: [
+                _buildYearChip(
+                  label: "All Sets",
+                  selected: selectedYear == null,
+                  isDark: isDark,
+                  accentColor: accentColor,
+                  borderColor: borderColor,
+                  onTap: () => setState(() => _selectedYear = null),
+                ),
+                ...availableYears.map(
+                  (yr) => Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: _buildYearChip(
+                      label: yr,
+                      selected: selectedYear == yr,
+                      isDark: isDark,
+                      accentColor: accentColor,
+                      borderColor: borderColor,
+                      onTap: () => setState(
+                        () => _selectedYear = selectedYear == yr ? null : yr,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildYearChip({
+    required String label,
+    required bool selected,
+    required bool isDark,
+    required Color accentColor,
+    required Color borderColor,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5.5),
+        decoration: BoxDecoration(
+          color: selected
+              ? const Color(0xFF10B981).withValues(alpha: isDark ? 0.18 : 0.12)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? const Color(0xFF10B981).withValues(alpha: 0.65)
+                : borderColor,
+          ),
+        ),
+        child: Text(
+          label,
+          style: AppFonts.text(
+            fontSize: 11.5,
+            fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+            color: selected
+                ? (isDark ? const Color(0xFF34D399) : const Color(0xFF047857))
+                : (isDark ? Colors.grey[400] : const Color(0xFF475569)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSpotlightSection({
+    required List<AlumniMap> smartMatches,
+    required double cardHeight,
+    required int crossAxisCount,
+    required double horizontalPad,
+    required bool isDark,
+    required Color cardColor,
+    required Color textColor,
+    required Color subTextColor,
+    required Color subtleFill,
+    required Color borderColor,
+    required Color primaryColor,
+    required Color accentColor,
+  }) {
+    final int cols = smartMatches.length < crossAxisCount
+        ? smartMatches.length.clamp(1, crossAxisCount)
+        : crossAxisCount;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(horizontalPad, 12, horizontalPad, 10),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.auto_awesome_rounded,
+                size: 17,
+                color: Color(0xFF10B981),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                "Smart Matches For You",
+                style: AppFonts.display(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: textColor,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 2.5,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981)
+                      .withValues(alpha: isDark ? 0.16 : 0.10),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  "${smartMatches.length}",
+                  style: AppFonts.text(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: accentColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: horizontalPad),
+          child: GridView.builder(
+            padding: EdgeInsets.zero,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: smartMatches.length,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols,
+              mainAxisExtent: cardHeight,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+            ),
+            itemBuilder: (context, index) => _buildDiscoveryCard(
+              user: smartMatches[index],
+              isDark: isDark,
+              cardColor: cardColor,
+              textColor: textColor,
+              subTextColor: subTextColor,
+              subtleFill: subtleFill,
+              borderColor: borderColor,
+              primaryColor: primaryColor,
+              accentColor: accentColor,
+              isSmartMatch: true,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDiscoveryCard({
+    required AlumniMap user,
+    required bool isDark,
+    required Color cardColor,
+    required Color textColor,
+    required Color subTextColor,
+    required Color subtleFill,
+    required Color borderColor,
+    required Color primaryColor,
+    required Color accentColor,
+    bool isSmartMatch = false,
+  }) {
+    final String name = (user['fullName'] ?? "Alumnus").toString().trim();
+    final String job = (user['jobTitle'] ?? "").toString().trim();
+    final String org = (user['organization'] ?? "").toString().trim();
+    final String img = (user['profilePicture'] ?? "").toString();
+    final bool isOnline = user['isOnline'] == true;
+    final String rawYear = (user['yearOfAttendance'] ?? "").toString().trim();
+    final bool hasYear = RegExp(r'^\d{4}$').hasMatch(rawYear);
+    final String rawProg = (user['programmeTitle'] ??
+            user['programme'] ??
+            user['course'] ??
+            '')
+        .toString()
+        .trim();
+    final String customProg = (user['customProgramme'] ?? '').toString().trim();
+    final String programme =
+        (rawProg.toLowerCase() == 'other' && customProg.isNotEmpty)
+            ? customProg
+            : rawProg;
+    final List<dynamic> mutuals = user['mutualConnections'] is List
+        ? user['mutualConnections'] as List
+        : const [];
+    final List<String> skills = user['skills'] is List
+        ? (user['skills'] as List)
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : const [];
+
+    final String subtitle = job.isNotEmpty && org.isNotEmpty
+        ? "$job • $org"
+        : (job.isNotEmpty
+            ? job
+            : (org.isNotEmpty ? org : "ASCON Alumni Member"));
+
+    final String contextTag = skills.isNotEmpty
+        ? skills.first
+        : (programme.isNotEmpty ? programme : "");
+
+    return BouncingCard(
+      onTap: () => _openProfile(user),
+      child: Container(
+        decoration: BoxDecoration(
+          color: cardColor,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: (isOnline || isSmartMatch)
+                ? const Color(0xFF10B981).withValues(alpha: isDark ? 0.35 : 0.28)
+                : borderColor,
+          ),
+          boxShadow: [
+            if (!isDark)
+              BoxShadow(
+                color: const Color(0xFF0F172A).withValues(alpha: 0.04),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+          ],
+        ),
+        child: Stack(
+          children: [
+            if (hasYear)
+              Positioned(
+                top: 10,
+                right: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7.5,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: subtleFill,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: Text(
+                    rawYear,
+                    style: AppFonts.text(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: isDark
+                          ? const Color(0xFFCBD5E1)
+                          : const Color(0xFF475569),
+                    ),
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
+              child: Column(
+                children: [
+                  // Avatar with Emerald-Mint Ring & Live Dot
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(2.5),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: (isOnline || isSmartMatch)
+                              ? const LinearGradient(
+                                  colors: [
+                                    Color(0xFF14532D),
+                                    Color(0xFF10B981),
+                                  ],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                )
+                              : null,
+                          border: (isOnline || isSmartMatch)
+                              ? null
+                              : Border.all(color: borderColor, width: 1.8),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.all(1.5),
+                          decoration: BoxDecoration(
+                            color: cardColor,
+                            shape: BoxShape.circle,
+                          ),
+                          child: RobustAvatar(
+                            imageUrl: img,
+                            name: name,
+                            radius: 28,
+                            isDark: isDark,
+                          ),
+                        ),
+                      ),
+                      if (isOnline)
+                        const Positioned(
+                          bottom: 1,
+                          right: 1,
+                          child: PulsingOnlineDot(),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Name + Verified Badge
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: AppFonts.display(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                            color: textColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 3.5),
+                      Icon(
+                        Icons.verified_rounded,
+                        size: 13.5,
+                        color: accentColor,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+
+                  // Role & Organization
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: AppFonts.text(
+                      fontSize: 11,
+                      height: 1.25,
+                      fontWeight: FontWeight.w500,
+                      color: subTextColor,
+                    ),
+                  ),
+
+                  if (contextTag.isNotEmpty) ...[
+                    const SizedBox(height: 7),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981)
+                            .withValues(alpha: isDark ? 0.14 : 0.09),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        contextTag,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppFonts.text(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: accentColor,
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  const Spacer(),
+
+                  if (mutuals.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 7),
+                      child: _buildMutualBadge(
+                        context: context,
+                        mutuals: mutuals,
+                        isDark: isDark,
+                      ),
+                    ),
+
+                  // Connect CTA (Solid Emerald for Smart Matches, Tonal Mint for Explore)
+                  SizedBox(
+                    width: double.infinity,
+                    height: 34,
+                    child: ElevatedButton.icon(
+                      onPressed: () => _openChat(user),
+                      icon: Icon(
+                        Icons.chat_bubble_outline_rounded,
+                        size: 13.5,
+                        color: isSmartMatch
+                            ? Colors.white
+                            : (isDark
+                                ? const Color(0xFF34D399)
+                                : const Color(0xFF14532D)),
+                      ),
+                      label: Text(
+                        isSmartMatch ? "Say Hi" : "Message",
+                        style: AppFonts.text(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                          color: isSmartMatch
+                              ? Colors.white
+                              : (isDark
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFF14532D)),
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: isSmartMatch
+                            ? primaryColor
+                            : const Color(0xFF10B981)
+                                .withValues(alpha: isDark ? 0.16 : 0.11),
+                        elevation: 0,
+                        shadowColor: Colors.transparent,
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
-            
-            // ✅ SCROLLABLE CONTENT (Filters + Cards)
-            Expanded(child: content),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildHighlightHorizon(List<dynamic> smartMatches, BuildContext context, bool isDark) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
-          child: Text(
-            "Top Connections for You",
-            style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700, color: Theme.of(context).primaryColor),
-          ),
-        ),
-        SizedBox(
-          height: 280, 
-          child: ListView.builder(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            itemCount: smartMatches.length,
-            itemBuilder: (context, index) {
-              final match = smartMatches[index];
-              return Container(
-                width: 170, 
-                margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: _buildGridAlumniCard(match, context, isDark, Theme.of(context).primaryColor),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 8),
-        Divider(height: 1, thickness: 1, color: Colors.grey.withOpacity(0.1)),
-      ],
-    );
-  }
-
-  Widget _buildYearHeader(String year, int count, Color color, bool isDark, bool isExpanded) {
-    return InkWell(
-      onTap: () => _toggleSection(year),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14), 
-        margin: const EdgeInsets.only(top: 8, bottom: 4),
-        color: isDark ? Colors.grey[900] : Colors.grey[100], 
-        child: Row(
-          children: [
-            AnimatedRotation(
-              turns: isExpanded ? 0.25 : 0.0, 
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeInOut,
-              child: Icon(Icons.arrow_forward_ios_rounded, color: color, size: 16),
-            ),
-            const SizedBox(width: 12),
-            Icon(isExpanded ? Icons.folder_open_rounded : Icons.folder_rounded, color: color, size: 22),
-            const SizedBox(width: 12),
-            Text(
-              (year == 'General' || year == 'Others') ? "General Alumni" : "Class of $year", 
-              style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15, color: isDark ? Colors.white : Colors.black87)
-            ),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(12)),
-              child: Text("$count", style: GoogleFonts.inter(fontSize: 12, color: color, fontWeight: FontWeight.bold)),
-            )
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildGridAlumniCard(Map<String, dynamic> user, BuildContext context, bool isDark, Color primaryColor) {
-    final String name = user['fullName'] ?? "Alumnus";
-    final String job = user['jobTitle'] ?? "";
-    final String org = user['organization'] ?? "";
-    final String img = user['profilePicture'] ?? "";
-    final String userId = user['userId'] ?? user['_id'] ?? '';
+  Widget _buildExecutiveRow({
+    required AlumniMap user,
+    required bool isDark,
+    required Color cardColor,
+    required Color textColor,
+    required Color subTextColor,
+    required Color subtleFill,
+    required Color borderColor,
+    required Color primaryColor,
+    required Color accentColor,
+  }) {
+    final String name = (user['fullName'] ?? "Alumnus").toString().trim();
+    final String job = (user['jobTitle'] ?? "").toString().trim();
+    final String org = (user['organization'] ?? "").toString().trim();
+    final String img = (user['profilePicture'] ?? "").toString();
     final bool isOnline = user['isOnline'] == true;
+    final String rawYear = (user['yearOfAttendance'] ?? "").toString().trim();
+    final bool hasYear = RegExp(r'^\d{4}$').hasMatch(rawYear);
+    final List<dynamic> mutuals = user['mutualConnections'] is List
+        ? user['mutualConnections'] as List
+        : const [];
+    final String subtitle = job.isNotEmpty && org.isNotEmpty
+        ? "$job • $org"
+        : (job.isNotEmpty
+            ? job
+            : (org.isNotEmpty ? org : "ASCON Alumni Member"));
 
-    final List<dynamic> mutuals = user['mutualConnections'] ?? [];
-    String mutualText = "Mutual Connection"; 
-    String mutualAvatar = "";
-
-    if (mutuals.isNotEmpty) {
-      final firstMutual = mutuals[0];
-      final String firstName = firstMutual['fullName']?.split(' ')[0] ?? "Alumni";
-      mutualAvatar = firstMutual['profilePicture'] ?? "";
-
-      if (mutuals.length == 1) {
-        mutualText = "$firstName is a mutual connection";
-      } else {
-        final int others = mutuals.length - 1;
-        mutualText = "$firstName and $others other mutual connection${others > 1 ? 's' : ''}";
-      }
-    }
-
-    return BouncingCard(
-      onTap: () {
-        Navigator.of(context, rootNavigator: true).push(
-          MaterialPageRoute(builder: (_) => AlumniDetailScreen(alumniData: user))
-        );
-      },
-      child: Container(
-        decoration: _getUnifiedCardDecoration(context, isDark),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              SizedBox(
-                height: 95,
-                child: Stack(
-                  alignment: Alignment.topCenter,
-                  clipBehavior: Clip.none,
-                  children: [
-                    Container(
-                      height: 55,
-                      width: double.infinity,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [
-                            primaryColor.withOpacity(0.4), 
-                            primaryColor.withOpacity(0.8)
-                          ],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 20,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Theme.of(context).cardColor, width: 3),
-                        ),
-                        child: Stack(
-                          children: [
-                            RobustAvatar(imageUrl: img, radius: 34),
-                            if (isOnline)
-                              const Positioned(
-                                bottom: 2, right: 2,
-                                child: PulsingOnlineDot(), 
-                              )
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: BouncingCard(
+        onTap: () => _openProfile(user),
+        child: Container(
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: cardColor,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isOnline
+                  ? const Color(0xFF10B981).withValues(alpha: 0.35)
+                  : borderColor,
+            ),
+            boxShadow: [
+              if (!isDark)
+                BoxShadow(
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.03),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
                 ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  RobustAvatar(
+                    imageUrl: img,
+                    name: name,
+                    radius: 26,
+                    isDark: isDark,
+                  ),
+                  if (isOnline)
+                    const Positioned(
+                      bottom: 0,
+                      right: 0,
+                      child: PulsingOnlineDot(),
+                    ),
+                ],
               ),
-              
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Flexible(
-                      child: Text(
-                        name,
-                        style: GoogleFonts.inter(
-                          fontWeight: FontWeight.w800, 
-                          fontSize: 13.5,
-                          color: isDark ? Colors.white : Colors.black87,
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppFonts.display(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14.5,
+                              color: textColor,
+                            ),
+                          ),
                         ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Icon(Icons.verified_outlined, size: 14, color: Colors.grey[600]),
-                    ), 
-                  ],
-                ),
-              ),
-              
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                child: Text(
-                  job.isNotEmpty ? "$job${org.isNotEmpty ? ' | $org' : ''}" : "ASCON Alumni Member",
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 10.5, 
-                    color: isDark ? Colors.grey[300] : Colors.blueGrey[800], 
-                    height: 1.3
-                  ),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                ),
-              ),
-              
-              const Spacer(),
-              
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: () {
-                      if (mutuals.isNotEmpty) {
-                        _showMutualConnectionsSheet(context, mutuals);
-                      }
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                      child: Row(
-                        children: [
-                          RobustAvatar(imageUrl: mutualAvatar, radius: 10), 
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.verified_rounded,
+                          size: 14,
+                          color: accentColor,
+                        ),
+                        if (hasYear) ...[
                           const SizedBox(width: 6),
-                          Expanded(
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: subtleFill,
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(color: borderColor),
+                            ),
                             child: Text(
-                              mutualText,
-                              style: GoogleFonts.inter(
-                                fontWeight: FontWeight.w500,
-                                fontSize: 9.5, 
-                                color: isDark ? Colors.grey[400] : Colors.grey[800]
+                              rawYear,
+                              style: AppFonts.text(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFFCBD5E1)
+                                    : const Color(0xFF475569),
                               ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppFonts.text(
+                        fontSize: 12,
+                        color: subTextColor,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
-                  ),
+                    if (mutuals.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      _buildMutualBadge(
+                        context: context,
+                        mutuals: mutuals,
+                        isDark: isDark,
+                      ),
+                    ],
+                  ],
                 ),
               ),
-              
-              const SizedBox(height: 8),
-              
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10), 
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 28, 
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute(builder: (_) => ChatScreen(
-                          receiverId: userId,
-                          receiverName: name,
-                          receiverProfilePic: img,
-                          isOnline: isOnline, 
-                        ))
-                      );
-                    },
-                    icon: Icon(Icons.person_add_alt_1, size: 14, color: primaryColor), 
-                    label: Text("Connect", style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 11, color: primaryColor)), 
-                    style: OutlinedButton.styleFrom(
-                      side: BorderSide(color: primaryColor, width: 1.2),
-                      padding: const EdgeInsets.symmetric(horizontal: 2), 
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                    ),
-                  ),
+              const SizedBox(width: 8),
+              IconButton(
+                onPressed: () => _openChat(user),
+                tooltip: "Message",
+                style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xFF10B981)
+                      .withValues(alpha: isDark ? 0.16 : 0.10),
+                ),
+                icon: Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  size: 18,
+                  color: accentColor,
                 ),
               ),
-              const SizedBox(height: 8), 
             ],
           ),
         ),
@@ -657,15 +1416,103 @@ class _DirectoryScreenState extends ConsumerState<DirectoryScreen> {
     );
   }
 
-  Widget _buildEmptyState(BuildContext context, String message) {
+  Widget _buildMutualBadge({
+    required BuildContext context,
+    required List<dynamic> mutuals,
+    required bool isDark,
+  }) {
+    String mutualText = "${mutuals.length} mutuals";
+    String firstAvatar = "";
+    String firstFullName = "Peer";
+    if (mutuals.first is Map) {
+      final first = AlumniMap.from(mutuals.first as Map);
+      firstFullName = first['fullName']?.toString().trim() ?? "Peer";
+      final firstName = _extractCleanFirstName(firstFullName);
+      firstAvatar = first['profilePicture']?.toString() ?? "";
+      mutualText = mutuals.length == 1
+          ? "$firstName is a mutual"
+          : "$firstName + ${mutuals.length - 1} mutual${mutuals.length - 1 > 1 ? 's' : ''}";
+    }
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => _showMutualConnectionsSheet(context, mutuals),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RobustAvatar(
+              imageUrl: firstAvatar,
+              name: firstFullName,
+              radius: 9,
+              isDark: isDark,
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                mutualText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppFonts.text(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: isDark ? Colors.grey[400] : const Color(0xFF475569),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyState({
+    required String message,
+    required Color subTextColor,
+    required Color accentColor,
+    required bool showReset,
+    required VoidCallback onReset,
+  }) {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.search_off, size: 60, color: Colors.grey[300]),
-          const SizedBox(height: 16),
-          Text(message, style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey[500])),
-        ],
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.people_outline_rounded,
+                size: 56, color: Colors.grey[400]),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: AppFonts.text(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: subTextColor,
+              ),
+            ),
+            if (showReset) ...[
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: onReset,
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: accentColor),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                ),
+                child: Text(
+                  "Show All Alumni",
+                  style: AppFonts.text(
+                    fontWeight: FontWeight.w800,
+                    color: accentColor,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -675,92 +1522,44 @@ class BouncingCard extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
 
-  const BouncingCard({Key? key, required this.child, required this.onTap}) : super(key: key);
+  const BouncingCard({super.key, required this.child, required this.onTap});
 
   @override
   State<BouncingCard> createState() => _BouncingCardState();
 }
 
-class _BouncingCardState extends State<BouncingCard> with SingleTickerProviderStateMixin {
+class _BouncingCardState extends State<BouncingCard>
+    with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _scale;
 
-  @override 
+  @override
   void initState() {
     super.initState();
-    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 100));
-    _scale = Tween<double>(begin: 1.0, end: 0.96).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 95),
+    );
+    _scale = Tween<double>(begin: 1.0, end: 0.97).animate(
+      CurvedAnimation(parent: _controller, curve: Curves.easeOut),
+    );
   }
 
-  @override 
-  void dispose() { 
-    _controller.dispose(); 
-    super.dispose(); 
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 
-  @override 
+  @override
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapDown: (_) => _controller.forward(),
-      onTapUp: (_) { _controller.reverse(); widget.onTap(); },
+      onTapUp: (_) => _controller.reverse(),
       onTapCancel: () => _controller.reverse(),
+      onTap: widget.onTap,
       child: ScaleTransition(scale: _scale, child: widget.child),
-    );
-  }
-}
-
-class PulsingOnlineDot extends StatefulWidget {
-  const PulsingOnlineDot({super.key});
-
-  @override
-  State<PulsingOnlineDot> createState() => _PulsingOnlineDotState();
-}
-
-class _PulsingOnlineDotState extends State<PulsingOnlineDot> with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-
-  @override 
-  void initState() {
-    super.initState();
-    _controller = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat(reverse: false);
-  }
-
-  @override 
-  void dispose() { 
-    _controller.dispose(); 
-    super.dispose(); 
-  }
-
-  @override 
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Stack(
-          alignment: Alignment.center,
-          children: [
-            Opacity(
-              opacity: 1.0 - _controller.value,
-              child: Transform.scale(
-                scale: 1.0 + (_controller.value * 2.0),
-                child: Container(
-                  width: 12, height: 12, 
-                  decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.greenAccent.withOpacity(0.6))
-                ),
-              ),
-            ),
-            Container(
-              width: 12, height: 12, 
-              decoration: BoxDecoration(
-                shape: BoxShape.circle, 
-                color: const Color(0xFF00C853), 
-                border: Border.all(color: Theme.of(context).cardColor, width: 2)
-              )
-            ),
-          ],
-        );
-      },
     );
   }
 }

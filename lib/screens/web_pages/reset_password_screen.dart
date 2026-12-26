@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:go_router/go_router.dart';
+import '../../config.dart';
 
 class ResetPasswordScreen extends StatefulWidget {
   final String? token;
@@ -14,15 +15,20 @@ class ResetPasswordScreen extends StatefulWidget {
 class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   final _newPasswordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
-  
+
   bool _obscureNew = true;
   bool _obscureConfirm = true;
   bool _isLoading = false;
   bool _isSuccess = false;
-  
+
   String? _errorMessage;
 
-  final String baseUrl = const String.fromEnvironment('API_URL', defaultValue: 'https://ascon-st50.onrender.com');
+  @override
+  void dispose() {
+    _newPasswordController.dispose();
+    _confirmPasswordController.dispose();
+    super.dispose();
+  }
 
   Future<void> _handleSubmit() async {
     if (widget.token == null || widget.token!.isEmpty) {
@@ -35,8 +41,10 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       return;
     }
 
-    if (_newPasswordController.text.length < 6) {
-      setState(() => _errorMessage = "Password must be at least 6 characters.");
+    if (_newPasswordController.text.length < 6 ||
+        _newPasswordController.text.length > 72) {
+      setState(() =>
+          _errorMessage = "Password must be between 6 and 72 characters.");
       return;
     }
 
@@ -46,25 +54,37 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     });
 
     try {
-      final response = await http.post(
-        Uri.parse('$baseUrl/api/auth/reset-password'),
-        headers: {'Content-Type': 'application/json'},
-        body: json.encode({
-          'token': widget.token,
-          'newPassword': _newPasswordController.text,
-        }),
-      );
+      final response = await http
+          .post(
+            Uri.parse('${AppConfig.baseUrl}/api/auth/reset-password'),
+            headers: {'Content-Type': 'application/json'},
+            body: json.encode({
+              'token': widget.token,
+              'newPassword': _newPasswordController.text,
+            }),
+          )
+          .timeout(AppConfig.apiTimeout);
+
+      if (!mounted) return;
 
       if (response.statusCode == 200) {
         setState(() => _isSuccess = true);
       } else {
-        final data = json.decode(response.body);
-        setState(() => _errorMessage = data['message'] ?? "Something went wrong.");
+        String msg = "Something went wrong.";
+        try {
+          final data = json.decode(response.body);
+          if (data is Map && data['message'] != null) {
+            msg = data['message'].toString();
+          }
+        } catch (_) {}
+        setState(() => _errorMessage = msg);
       }
     } catch (e) {
-      setState(() => _errorMessage = "Network error. Please try again.");
+      if (mounted) {
+        setState(() => _errorMessage = "Network error. Please try again.");
+      }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -81,7 +101,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(20),
-              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 40, offset: const Offset(0, 20))],
+              boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 40, offset: const Offset(0, 20))],
             ),
             child: _isSuccess ? _buildSuccessView() : _buildFormView(),
           ),
@@ -105,7 +125,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
           Container(
             padding: const EdgeInsets.all(10),
             margin: const EdgeInsets.only(bottom: 20),
-            decoration: BoxDecoration(color: Colors.red.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
+            decoration: BoxDecoration(color: Colors.red.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
             child: Text(_errorMessage!, style: TextStyle(color: Colors.red[700], fontSize: 14), textAlign: TextAlign.center),
           ),
 
@@ -114,14 +134,23 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         else ...[
           TextField(
             controller: _newPasswordController,
+            enabled: !_isLoading,
+            maxLength: 72,
             obscureText: _obscureNew,
+            textInputAction: TextInputAction.next,
+            style: const TextStyle(color: Colors.black87),
             decoration: InputDecoration(
+              counterText: "",
               hintText: "New Password",
+              hintStyle: const TextStyle(color: Colors.black45),
               filled: true,
               fillColor: Colors.grey[100],
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none),
               suffixIcon: IconButton(
-                icon: Icon(_obscureNew ? Icons.visibility_off : Icons.visibility, color: Colors.grey),
+                icon: Icon(_obscureNew ? Icons.visibility_off : Icons.visibility,
+                    color: Colors.grey),
                 onPressed: () => setState(() => _obscureNew = !_obscureNew),
               ),
             ),
@@ -129,15 +158,29 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
           const SizedBox(height: 15),
           TextField(
             controller: _confirmPasswordController,
+            enabled: !_isLoading,
+            maxLength: 72,
             obscureText: _obscureConfirm,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) {
+              if (!_isLoading) _handleSubmit();
+            },
+            style: const TextStyle(color: Colors.black87),
             decoration: InputDecoration(
+              counterText: "",
               hintText: "Confirm Password",
+              hintStyle: const TextStyle(color: Colors.black45),
               filled: true,
               fillColor: Colors.grey[100],
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none),
               suffixIcon: IconButton(
-                icon: Icon(_obscureConfirm ? Icons.visibility_off : Icons.visibility, color: Colors.grey),
-                onPressed: () => setState(() => _obscureConfirm = !_obscureConfirm),
+                icon: Icon(
+                    _obscureConfirm ? Icons.visibility_off : Icons.visibility,
+                    color: Colors.grey),
+                onPressed: () =>
+                    setState(() => _obscureConfirm = !_obscureConfirm),
               ),
             ),
           ),

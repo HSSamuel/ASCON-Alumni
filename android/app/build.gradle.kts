@@ -1,60 +1,51 @@
-import java.util.Properties
 import java.io.FileInputStream
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("kotlin-android")
     id("dev.flutter.flutter-gradle-plugin")
     id("com.google.gms.google-services")
+    id("com.google.firebase.crashlytics")
 }
 
 android {
-    // Load keystore.properties
+    // Load key.properties
     val keystoreProperties = Properties()
     val keystorePropertiesFile = rootProject.file("key.properties")
     if (keystorePropertiesFile.exists()) {
-        keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+        FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
     }
 
     namespace = "com.ascon.app"
-    
-    // ✅ UPDATED: Bumped to 36. 
-    // Newer Flutter plugins and AndroidX Media3 dependencies strictly require SDK 35/36.
-    compileSdk = 36 
+
+    // Newer Flutter plugins and AndroidX Media3 dependencies require SDK 35/36
+    compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     compileOptions {
-        // ✅ Enable Desugaring
         isCoreLibraryDesugaringEnabled = true
-        
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // ✅ Disable strict lint checks to prevent build interruptions
     lint {
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
         abortOnError = false
     }
 
     defaultConfig {
         applicationId = "com.ascon.app"
-        
-        // ✅ 21 is excellent for modern VoIP (Agora/CallKit) and Firebase
-        minSdk = flutter.minSdkVersion
-        
-        // ✅ UPDATED: Matched to compileSdk 36 for stability
+
+        // flutter_secure_storage v10 requires Android API 23+ (MultiDex is native on API 21+)
+        minSdk = maxOf(flutter.minSdkVersion, 23)
+
         targetSdk = 36
-        
-        versionCode = flutter.versionCode.toInt()
+        versionCode = flutter.versionCode
         versionName = flutter.versionName
-        
-        // ✅ Enable MultiDex for Video + Firebase
-        multiDexEnabled = true
     }
 
     signingConfigs {
-        // Only create release config if keys exist
         if (keystorePropertiesFile.exists()) {
             create("release") {
                 keyAlias = keystoreProperties["keyAlias"] as String
@@ -67,12 +58,22 @@ android {
 
     buildTypes {
         release {
+            val isReleaseTask = gradle.startParameter.taskNames.any {
+                it.contains("Release", ignoreCase = true)
+            }
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
+            } else if (isReleaseTask) {
+                throw org.gradle.api.GradleException(
+                    "Missing android/key.properties for release signing."
+                )
             }
-            isMinifyEnabled = false
-            isShrinkResources = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 }
@@ -82,16 +83,10 @@ flutter {
 }
 
 dependencies {
-    // ✅ Add the Desugaring Library
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
-    
-    // ✅ Add MultiDex Support
-    implementation("androidx.multidex:multidex:2.0.1")
-    
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("androidx.core:core-splashscreen:1.0.1")
 }
 
-// ✅ Added the modernized Kotlin compiler configuration here at the root level
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
