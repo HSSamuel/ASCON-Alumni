@@ -253,9 +253,12 @@ class _ZoomableGalleryImageState extends State<_ZoomableGalleryImage>
     _detachImageStream();
     if (!widget.imageUrl.startsWith('http')) return;
 
-    final ImageProvider provider = kIsWeb
-        ? NetworkImage(widget.imageUrl)
-        : CachedNetworkImageProvider(widget.imageUrl);
+    final ImageProvider<Object> provider;
+    if (kIsWeb) {
+      provider = NetworkImage(widget.imageUrl);
+    } else {
+      provider = CachedNetworkImageProvider(widget.imageUrl);
+    }
     final stream = provider.resolve(ImageConfiguration.empty);
     _imageStream = stream;
     _imageStreamListener = ImageStreamListener(

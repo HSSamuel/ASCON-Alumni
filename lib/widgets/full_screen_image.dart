@@ -86,10 +86,13 @@ class _FullScreenImageState extends State<FullScreenImage>
     }
   }
 
-  ImageProvider? _currentImageProvider() {
+  ImageProvider<Object>? _currentImageProvider() {
     final url = widget.imageUrl;
     if (url != null && url.startsWith('http')) {
-      return kIsWeb ? NetworkImage(url) : CachedNetworkImageProvider(url);
+      if (kIsWeb) {
+        return NetworkImage(url);
+      }
+      return CachedNetworkImageProvider(url);
     }
     if (_decodedBase64Bytes != null) {
       return MemoryImage(_decodedBase64Bytes!);

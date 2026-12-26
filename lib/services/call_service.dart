@@ -7,6 +7,8 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:ascon_mobile/services/api_client.dart';
 import 'package:audio_session/audio_session.dart';
 
+typedef _JsonMap = Map<String, dynamic>;
+
 enum CallEvent {
   ringing,
   connected,
@@ -209,7 +211,7 @@ class CallService with WidgetsBindingObserver {
     }
   }
 
-  Future> _fetchAgoraTokenWithRetry({
+  Future<_JsonMap> _fetchAgoraTokenWithRetry({
     required String channelName,
     required int uid,
     String? groupId,

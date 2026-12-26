@@ -33,6 +33,8 @@ final GlobalKey<NavigatorState> navigatorKey = rootNavigatorKey;
 final ValueNotifier<ThemeMode> themeNotifier = ValueNotifier(ThemeMode.system);
 final ProviderContainer providerContainer = ProviderContainer();
 
+typedef _JsonMap = Map<String, dynamic>;
+
 Map<String, dynamic>? pendingDeepLink;
 
 // CallKit UUID & channel helpers live in lib/utils/call_utils.dart
@@ -456,7 +458,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
   }
 
-  Future> _extractCallKitExtra(
+  Future<_JsonMap> _extractCallKitExtra(
       dynamic rawExtra, String? callId) async {
     final Map<String, dynamic> merged = {};
 
