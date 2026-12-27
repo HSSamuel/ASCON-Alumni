@@ -1082,12 +1082,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           themeMode: currentMode,
           builder: (context, child) {
             final mq = MediaQuery.of(context);
+            final double baseScale = mq.textScaler.scale(1.0);
+            final double effectiveScale = kIsWeb
+                ? (baseScale * 0.90).clamp(0.85, 1.08)
+                : baseScale.clamp(0.9, 1.2);
             return MediaQuery(
               data: mq.copyWith(
-                textScaler: mq.textScaler.clamp(
-                  minScaleFactor: 0.9,
-                  maxScaleFactor: 1.2,
-                ),
+                textScaler: TextScaler.linear(effectiveScale),
               ),
               child: WebDownloadBanner(
                 child: child ?? const SizedBox.shrink(),

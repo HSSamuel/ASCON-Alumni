@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,9 +7,12 @@ import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
 import 'package:ascon_mobile/config/theme.dart';
+import '../../utils/rich_text_editing_controller.dart';
 import '../../viewmodels/events_view_model.dart';
 import '../../viewmodels/dashboard_view_model.dart';
 import '../../widgets/editorial_detail_widgets.dart';
+
+typedef _LinkData = Map<String, String>;
 
 class AddContentScreen extends ConsumerStatefulWidget {
   final String type; // 'Event' or 'Programme'
@@ -23,6 +27,8 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
   static const int _maxImages = 5;
   static const int _maxImageBytes = 10 * 1024 * 1024;
   static const int _maxDescChars = 5000;
+  static final RegExp _allowedImgExt =
+      RegExp(r'\.(jpg|jpeg|png|webp)$', caseSensitive: false);
 
   static const List<String> _eventCategories = [
     "News",
@@ -39,7 +45,7 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
 
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _titleController = TextEditingController();
-  final TextEditingController _descController = TextEditingController();
+  final RichTextEditingController _descController = RichTextEditingController();
   final FocusNode _descFocusNode = FocusNode();
 
   String _eventType = "News";
@@ -106,33 +112,98 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
     }
   }
 
-  void _insertFormatting(String prefix, String suffix) {
-    final text = _descController.text;
-    final selection = _descController.selection;
-
-    if (text.length + prefix.length + suffix.length > _maxDescChars) return;
-
-    if (!selection.isValid ||
-        selection.start < 0 ||
-        selection.end > text.length) {
-      _descController.text = text + prefix + suffix;
-      _descController.selection = TextSelection.collapsed(
-        offset: _descController.text.length - suffix.length,
-      );
-    } else {
-      final selectedText = selection.textInside(text);
-      _descController.text = text.replaceRange(
-        selection.start,
-        selection.end,
-        '$prefix$selectedText$suffix',
-      );
-      _descController.selection = TextSelection(
-        baseOffset: selection.start + prefix.length,
-        extentOffset: selection.start + prefix.length + selectedText.length,
-      );
-    }
+  void _applyDescStyle(int bit) {
+    _descController.toggleStyle(bit);
     _descFocusNode.requestFocus();
     setState(() {});
+  }
+
+  void _toggleDescBullet() {
+    _descController.toggleBulletList();
+    _descFocusNode.requestFocus();
+    setState(() {});
+  }
+
+  Future<void> _showInsertLinkDialog() async {
+    final sel = _descController.selection;
+    final String selected = (sel.isValid && !sel.isCollapsed)
+        ? sel.textInside(_descController.text).trim()
+        : '';
+
+    final labelCtrl = TextEditingController(text: selected);
+    final urlCtrl = TextEditingController();
+
+    try {
+      final result = await showDialog<_LinkData>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text(
+            "Insert Link",
+            style: AppFonts.display(fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: labelCtrl,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: "Display Text",
+                  hintText: "e.g. Register Here",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: urlCtrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: "Website URL",
+                  hintText: "https://ascon.gov.ng",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Cancel"),
+            ),
+            FilledButton(
+              onPressed: () {
+                final u = urlCtrl.text.trim();
+                final l = labelCtrl.text.trim();
+                if (u.isEmpty) return;
+                Navigator.pop(ctx, {
+                  'label': l.isNotEmpty ? l : u,
+                  'url': u,
+                });
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF1B5E3A),
+                foregroundColor: Colors.white,
+              ),
+              child: const Text("Insert"),
+            ),
+          ],
+        ),
+      );
+
+      if (result != null && mounted) {
+        _descController.insertLink(
+          label: result['label']!,
+          url: result['url']!,
+        );
+        _descFocusNode.requestFocus();
+        setState(() {});
+      }
+    } finally {
+      labelCtrl.dispose();
+      urlCtrl.dispose();
+    }
   }
 
   Future<void> _pickImages() async {
@@ -153,7 +224,12 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
 
       final List<XFile> valid = [];
       bool skippedOversized = false;
+      bool skippedUnsupported = false;
       for (final img in picked) {
+        if (img.name.isNotEmpty && !_allowedImgExt.hasMatch(img.name)) {
+          skippedUnsupported = true;
+          continue;
+        }
         final int size = await img.length();
         if (size > _maxImageBytes) {
           skippedOversized = true;
@@ -172,7 +248,12 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
         }
       });
 
-      if (skippedOversized) {
+      if (skippedUnsupported) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text("Only JPG, PNG, and WebP images are supported.")),
+        );
+      } else if (skippedOversized) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
               content: Text("Images larger than 10 MB were skipped.")),
@@ -201,7 +282,17 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
     }
 
     final String cleanTitle = _titleController.text.trim();
-    final String cleanDesc = _descController.text.trim();
+    final String cleanDesc = _descController.toMarkdown().trim();
+
+    if (cleanDesc.length > _maxDescChars) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Formatted post exceeds 5000 characters."),
+          backgroundColor: Color(0xFFF43F5E),
+        ),
+      );
+      return;
+    }
 
     if (cleanTitle.length < 3) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -284,13 +375,28 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
     required IconData icon,
     required String tooltip,
     required Color color,
+    required bool isActive,
     required VoidCallback onTap,
   }) {
-    return IconButton(
-      icon: Icon(icon, size: 19, color: color),
-      tooltip: tooltip,
-      visualDensity: VisualDensity.compact,
-      onPressed: _isSubmitting ? null : onTap,
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: isActive ? color : Colors.transparent,
+        borderRadius: BorderRadius.circular(9),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(9),
+          onTap: _isSubmitting ? null : onTap,
+          child: SizedBox(
+            width: 34,
+            height: 32,
+            child: Icon(
+              icon,
+              size: 18,
+              color: isActive ? Colors.white : color,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -408,17 +514,18 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
             const SizedBox(height: 14),
           ],
 
-          // 2. Main Post Composer Card (Updates-style writing experience)
+          // 2. Refined Executive Composer Card
           Container(
+            clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               color: cardColor,
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(18),
               border: Border.all(color: borderColor),
               boxShadow: [
                 if (!isDark)
                   BoxShadow(
-                    color: const Color(0xFF0F172A).withValues(alpha: 0.04),
-                    blurRadius: 14,
+                    color: const Color(0xFF0F172A).withValues(alpha: 0.045),
+                    blurRadius: 16,
                     offset: const Offset(0, 5),
                   ),
               ],
@@ -426,126 +533,211 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // Compact Title Header (zero excess vertical padding)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
-                  child: TextFormField(
-                    controller: _titleController,
-                    enabled: !_isSubmitting,
-                    maxLength: 200,
-                    onChanged: (_) => setState(() {}),
-                    textCapitalization: TextCapitalization.sentences,
-                    style: AppFonts.display(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: textColor,
-                    ),
-                    validator: (v) {
-                      final trimmed = v?.trim() ?? '';
-                      if (trimmed.isEmpty) return "Please enter a headline";
-                      if (trimmed.length < 3) {
-                        return "Headline must be at least 3 characters";
-                      }
-                      return null;
-                    },
-                    decoration: InputDecoration(
-                      filled: false,
-                      counterText: "",
-                      hintText: _isEvent
-                          ? "Headline or event title..."
-                          : "Programme or calendar title...",
-                      hintStyle: AppFonts.display(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        color: subTextColor.withValues(alpha: 0.6),
-                      ),
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                ),
-
-                // Inline Formatting Bar
-                Container(
-                  width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: subtleFill,
-                    border: Border.symmetric(
-                      horizontal: BorderSide(color: borderColor),
-                    ),
-                  ),
+                  padding: const EdgeInsets.fromLTRB(16, 13, 16, 11),
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      _buildFormatButton(
-                        icon: Icons.format_bold_rounded,
-                        tooltip: 'Bold',
-                        color: accentColor,
-                        onTap: () => _insertFormatting('**', '**'),
+                      Container(
+                        width: 3.5,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: _titleController.text.trim().isNotEmpty
+                              ? const Color(0xFF10B981)
+                              : borderColor,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
                       ),
-                      _buildFormatButton(
-                        icon: Icons.format_italic_rounded,
-                        tooltip: 'Italic',
-                        color: accentColor,
-                        onTap: () => _insertFormatting('*', '*'),
-                      ),
-                      _buildFormatButton(
-                        icon: Icons.format_list_bulleted_rounded,
-                        tooltip: 'Bullet Point',
-                        color: accentColor,
-                        onTap: () {
-                          final sel = _descController.selection;
-                          final atStart = !sel.isValid ||
-                              sel.start <= 0 ||
-                              sel.start > _descController.text.length ||
-                              _descController.text[sel.start - 1] == '\n';
-                          _insertFormatting(atStart ? '- ' : '\n- ', '');
-                        },
-                      ),
-                      const Spacer(),
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Text(
-                          "${_descController.text.length}/$_maxDescChars",
-                          style: AppFonts.text(
-                            fontSize: 11.5,
-                            color: subTextColor,
-                            fontWeight: FontWeight.w600,
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: TextFormField(
+                          controller: _titleController,
+                          enabled: !_isSubmitting,
+                          maxLength: 200,
+                          maxLines: 2,
+                          minLines: 1,
+                          onChanged: (_) => setState(() {}),
+                          textCapitalization: TextCapitalization.sentences,
+                          style: AppFonts.display(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            height: 1.25,
+                            color: textColor,
+                          ),
+                          validator: (v) {
+                            final trimmed = v?.trim() ?? '';
+                            if (trimmed.isEmpty) {
+                              return "Please enter a headline";
+                            }
+                            if (trimmed.length < 3) {
+                              return "Headline must be at least 3 characters";
+                            }
+                            return null;
+                          },
+                          decoration: InputDecoration(
+                            isDense: true,
+                            filled: false,
+                            counterText: "",
+                            constraints: const BoxConstraints(),
+                            hintText: _isEvent
+                                ? "Headline or event title..."
+                                : "Programme or calendar title...",
+                            hintStyle: AppFonts.display(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              height: 1.25,
+                              color: subTextColor.withValues(alpha: 0.55),
+                            ),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            errorBorder: InputBorder.none,
+                            focusedErrorBorder: InputBorder.none,
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 2),
                           ),
                         ),
                       ),
+                      if (_titleController.text.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          "${_titleController.text.length}/200",
+                          style: AppFonts.text(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: subTextColor.withValues(alpha: 0.75),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
 
+                // Sleek WYSIWYG Formatting Bar
+                Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.03)
+                        : const Color(0xFFF8FAFC),
+                    border: Border.symmetric(
+                      horizontal: BorderSide(color: borderColor),
+                    ),
+                  ),
+                  child: ListenableBuilder(
+                    listenable: _descController,
+                    builder: (_, __) {
+                      final int len = _descController.text.length;
+                      final bool nearLimit = len > _maxDescChars - 300;
+                      return Row(
+                        children: [
+                          _buildFormatButton(
+                            icon: Icons.format_bold_rounded,
+                            tooltip: 'Bold',
+                            color: accentColor,
+                            isActive: _descController.isBoldActive,
+                            onTap: () => _applyDescStyle(
+                                RichTextEditingController.boldBit),
+                          ),
+                          const SizedBox(width: 2),
+                          _buildFormatButton(
+                            icon: Icons.format_italic_rounded,
+                            tooltip: 'Italic',
+                            color: accentColor,
+                            isActive: _descController.isItalicActive,
+                            onTap: () => _applyDescStyle(
+                                RichTextEditingController.italicBit),
+                          ),
+                          const SizedBox(width: 2),
+                          _buildFormatButton(
+                            icon: Icons.strikethrough_s_rounded,
+                            tooltip: 'Strikethrough',
+                            color: accentColor,
+                            isActive: _descController.isStrikeActive,
+                            onTap: () => _applyDescStyle(
+                                RichTextEditingController.strikeBit),
+                          ),
+                          Container(
+                            width: 1,
+                            height: 18,
+                            margin: const EdgeInsets.symmetric(horizontal: 6),
+                            color: borderColor,
+                          ),
+                          _buildFormatButton(
+                            icon: Icons.format_list_bulleted_rounded,
+                            tooltip: 'Bullet Point',
+                            color: accentColor,
+                            isActive: _descController.isBulletLineActive,
+                            onTap: _toggleDescBullet,
+                          ),
+                          const SizedBox(width: 2),
+                          _buildFormatButton(
+                            icon: Icons.link_rounded,
+                            tooltip: 'Insert Link',
+                            color: accentColor,
+                            isActive: false,
+                            onTap: _showInsertLinkDialog,
+                          ),
+                          const Spacer(),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: nearLimit
+                                  ? const Color(0xFFF43F5E)
+                                      .withValues(alpha: 0.12)
+                                  : subtleFill,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              "$len/$_maxDescChars",
+                              style: AppFonts.text(
+                                fontSize: 11,
+                                color: nearLimit
+                                    ? const Color(0xFFF43F5E)
+                                    : subTextColor,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+
+                // Right-Sized Body Writing Area
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                   child: TextFormField(
                     controller: _descController,
                     focusNode: _descFocusNode,
                     enabled: !_isSubmitting,
                     maxLines: null,
-                    minLines: isWideViewport ? 9 : 6,
+                    minLines: isWideViewport ? 5 : 4,
                     maxLength: _maxDescChars,
                     onChanged: (_) => setState(() {}),
                     textCapitalization: TextCapitalization.sentences,
                     style: AppFonts.body(
-                      fontSize: 15,
-                      height: 1.6,
+                      fontSize: 14.5,
+                      height: 1.55,
                       color: textColor,
                     ),
                     decoration: InputDecoration(
+                      isDense: true,
                       filled: false,
                       counterText: "",
+                      constraints: const BoxConstraints(),
                       hintText: _isEvent
-                          ? "Write the full announcement here — include any date, time, venue, or registration links right in your post..."
-                          : "Write the programme brief here — include duration, fees, venue, or registration links right in your post...",
+                          ? "Write the full announcement — include date, time, venue, or registration links..."
+                          : "Write the programme brief — include duration, fees, venue, or registration links...",
                       hintStyle: AppFonts.body(
-                        fontSize: 14.5,
-                        height: 1.55,
-                        color: subTextColor.withValues(alpha: 0.72),
+                        fontSize: 14,
+                        height: 1.5,
+                        color: subTextColor.withValues(alpha: 0.68),
                       ),
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
@@ -555,139 +747,155 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
                   ),
                 ),
 
-                // Attached Photos / Flyers Section
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (_selectedImages.isNotEmpty) ...[
-                        SizedBox(
-                          height: 136,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            itemCount: _selectedImages.length +
-                                (_selectedImages.length < _maxImages ? 1 : 0),
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(width: 10),
-                            itemBuilder: (context, index) {
-                              if (index == _selectedImages.length) {
-                                return InkWell(
-                                  onTap: _isSubmitting ? null : _pickImages,
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: Container(
-                                    width: 108,
-                                    decoration: BoxDecoration(
-                                      color: subtleFill,
-                                      borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                        color:
-                                            accentColor.withValues(alpha: 0.35),
+                // Attached Thumbnails Strip (only shown when images exist)
+                if (_selectedImages.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: SizedBox(
+                      height: 112,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _selectedImages.length +
+                            (_selectedImages.length < _maxImages ? 1 : 0),
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, index) {
+                          if (index == _selectedImages.length) {
+                            return InkWell(
+                              onTap: _isSubmitting ? null : _pickImages,
+                              borderRadius: BorderRadius.circular(12),
+                              child: Container(
+                                width: 92,
+                                decoration: BoxDecoration(
+                                  color: subtleFill,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: accentColor.withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.add_photo_alternate_outlined,
+                                      color: accentColor,
+                                      size: 22,
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      "Add More",
+                                      style: AppFonts.text(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: accentColor,
                                       ),
                                     ),
-                                    child: Column(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        Icon(
-                                          Icons.add_photo_alternate_outlined,
-                                          color: accentColor,
-                                          size: 26,
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          "Add More",
-                                          style: AppFonts.text(
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w700,
-                                            color: accentColor,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              }
-
-                              final img = _selectedImages[index];
-                              return Stack(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(14),
-                                    child: _buildImageThumbnail(
-                                      img,
-                                      height: 136,
-                                      width: 124,
-                                    ),
-                                  ),
-                                  Positioned(
-                                    top: 6,
-                                    right: 6,
-                                    child: GestureDetector(
-                                      onTap: _isSubmitting
-                                          ? null
-                                          : () => setState(() =>
-                                              _selectedImages.removeAt(index)),
-                                      child: Container(
-                                        padding: const EdgeInsets.all(5),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black
-                                              .withValues(alpha: 0.65),
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: const Icon(
-                                          Icons.close_rounded,
-                                          size: 14,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      InkWell(
-                        onTap: _isSubmitting ? null : _pickImages,
-                        borderRadius: BorderRadius.circular(14),
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 13),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF10B981)
-                                .withValues(alpha: isDark ? 0.14 : 0.09),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: const Color(0xFF10B981)
-                                  .withValues(alpha: 0.28),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(
-                                Icons.add_photo_alternate_rounded,
-                                color: Color(0xFF10B981),
-                                size: 20,
+                                  ],
+                                ),
                               ),
-                              const SizedBox(width: 8),
-                              Text(
-                                _selectedImages.isEmpty
-                                    ? "Attach Flyer or Photos (Up to $_maxImages)"
-                                    : "Attached ${_selectedImages.length}/$_maxImages • Add More",
-                                style: AppFonts.text(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: isDark
-                                      ? const Color(0xFF34D399)
-                                      : const Color(0xFF047857),
+                            );
+                          }
+
+                          final img = _selectedImages[index];
+                          return Stack(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: _buildImageThumbnail(
+                                  img,
+                                  height: 112,
+                                  width: 102,
+                                ),
+                              ),
+                              Positioned(
+                                top: 5,
+                                right: 5,
+                                child: GestureDetector(
+                                  onTap: _isSubmitting
+                                      ? null
+                                      : () => setState(() =>
+                                          _selectedImages.removeAt(index)),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.68),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.close_rounded,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+
+                // Compact Bottom Media Attachment Dock
+                Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.03)
+                        : const Color(0xFFF8FAFC),
+                    border: Border(top: BorderSide(color: borderColor)),
+                  ),
+                  child: Row(
+                    children: [
+                      Material(
+                        color: const Color(0xFF10B981)
+                            .withValues(alpha: isDark ? 0.16 : 0.11),
+                        borderRadius: BorderRadius.circular(20),
+                        child: InkWell(
+                          onTap: _isSubmitting ? null : _pickImages,
+                          borderRadius: BorderRadius.circular(20),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 7),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.add_photo_alternate_rounded,
+                                  color: Color(0xFF10B981),
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  _selectedImages.isEmpty
+                                      ? "Add Flyer / Photos"
+                                      : "Photos (${_selectedImages.length}/$_maxImages)",
+                                  style: AppFonts.text(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: isDark
+                                        ? const Color(0xFF34D399)
+                                        : const Color(0xFF047857),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          "Up to $_maxImages flyers • JPG, PNG, WebP",
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.right,
+                          style: AppFonts.text(
+                            fontSize: 11,
+                            color: subTextColor.withValues(alpha: 0.8),
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
@@ -740,7 +948,7 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
 
     Widget buildLivePreviewPanel({bool includePublishCard = false}) {
       final String previewTitle = _titleController.text.trim();
-      final String previewBody = _descController.text.trim();
+      final String previewBody = _descController.toMarkdown().trim();
       final String todayStr = DateFormat('EEE, d MMM y').format(DateTime.now());
       final bool isReady = previewTitle.length >= 3 &&
           (previewBody.isNotEmpty || _selectedImages.isNotEmpty);
@@ -785,20 +993,57 @@ class _AddContentScreenState extends ConsumerState<AddContentScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (_selectedImages.isNotEmpty)
-                    Container(
+                    SizedBox(
                       width: double.infinity,
-                      height: 220,
-                      color: isDark
-                          ? const Color(0xFF141917)
-                          : const Color(0xFFF1F5F9),
+                      height: 230,
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          _buildImageThumbnail(
-                            _selectedImages.first,
-                            height: 220,
-                            width: double.infinity,
-                            fit: BoxFit.contain,
+                          ClipRect(
+                            child: Transform.scale(
+                              scale: 1.15,
+                              child: ImageFiltered(
+                                imageFilter: ImageFilter.blur(
+                                  sigmaX: 20,
+                                  sigmaY: 20,
+                                  tileMode: TileMode.clamp,
+                                ),
+                                child: _buildImageThumbnail(
+                                  _selectedImages.first,
+                                  height: 230,
+                                  width: double.infinity,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ),
+                          ),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.black.withValues(
+                                      alpha: isDark ? 0.40 : 0.20),
+                                  Colors.black.withValues(
+                                      alpha: isDark ? 0.54 : 0.32),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 10),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: _buildImageThumbnail(
+                                  _selectedImages.first,
+                                  height: 210,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                            ),
                           ),
                           if (_selectedImages.length > 1)
                             Positioned(

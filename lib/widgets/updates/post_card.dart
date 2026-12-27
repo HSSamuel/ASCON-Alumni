@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:ascon_mobile/config/theme.dart';
 import 'package:timeago/timeago.dart' as timeago;
 import 'package:share_plus/share_plus.dart';
@@ -11,6 +13,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../../config.dart';
 import '../../viewmodels/updates_view_model.dart';
 import '../../screens/alumni_detail_screen.dart';
+import '../app_selection_area.dart';
 import '../robust_avatar.dart';
 import 'post_image_gallery.dart';
 import 'sheets/comments_sheet.dart';
@@ -126,64 +129,14 @@ class PostCard extends ConsumerWidget {
     }
   }
 
-  Widget _buildLinkCard(String url, bool isDark) {
-    IconData icon = Icons.link;
-    String title = "External Link";
-    final String host = (Uri.tryParse(url)?.host ?? "").toLowerCase();
-    final String domain = host.isNotEmpty ? host : "website";
-
-    if (host == 'drive.google.com' || host.endsWith('.drive.google.com')) {
-      icon = Icons.add_to_drive;
-      title = "Google Drive Document";
-    } else if (host == 'youtube.com' ||
-        host.endsWith('.youtube.com') ||
-        host == 'youtu.be') {
-      icon = Icons.play_circle_fill;
-      title = "YouTube Video";
+  void _handleHashtagTap(BuildContext context, WidgetRef ref, String hashtag) {
+    final cleanTag = hashtag.startsWith('#') ? hashtag : '#$hashtag';
+    if (!kIsWeb) HapticFeedback.selectionClick();
+    ref.read(updatesProvider.notifier).searchPosts(cleanTag);
+    final currentPath = GoRouterState.of(context).uri.path;
+    if (currentPath != '/updates') {
+      context.go('/updates');
     }
-
-    return InkWell(
-      onTap: () async {
-        try {
-          final uri = Uri.tryParse(url);
-          if (uri != null &&
-              (uri.scheme == 'http' || uri.scheme == 'https') &&
-              await canLaunchUrl(uri)) {
-            await launchUrl(uri, mode: LaunchMode.externalApplication);
-          }
-        } catch (_) {}
-      },
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        decoration: BoxDecoration(
-          color: isDark ? Colors.grey[850] : Colors.blue.withValues(alpha: 0.05),
-          border: Border.all(color: isDark ? Colors.grey[700]! : Colors.blue.withValues(alpha: 0.2)),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(color: isDark ? Colors.grey[800] : Colors.white, borderRadius: BorderRadius.circular(8)),
-              child: Icon(icon, color: Colors.blue, size: 24),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: AppFonts.text(fontWeight: FontWeight.bold, fontSize: 14), maxLines: 1, overflow: TextOverflow.ellipsis),
-                  const SizedBox(height: 4),
-                  Text(domain, style: AppFonts.text(color: Colors.grey, fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis),
-                ],
-              ),
-            ),
-            const Icon(Icons.open_in_new, color: Colors.grey, size: 16),
-          ],
-        ),
-      ),
-    );
   }
 
   @override
@@ -276,14 +229,32 @@ class PostCard extends ConsumerWidget {
                     ],
                   ),
                 ),
-                if ((canDelete || isMyPost) && postId.isNotEmpty)
+                if (((post['text'] ?? '').toString().trim().isNotEmpty) ||
+                    ((canDelete || isMyPost) && postId.isNotEmpty))
                   SizedBox(
-                    width: 24,
-                    height: 24,
+                    width: 36,
+                    height: 36,
                     child: PopupMenuButton<String>(
                       padding: EdgeInsets.zero,
-                      icon: Icon(Icons.more_horiz, color: subTextColor, size: 18),
-                      onSelected: (val) {
+                      icon: Icon(Icons.more_horiz, color: subTextColor, size: 20),
+                      onSelected: (val) async {
+                        if (val == 'copy') {
+                          final raw = (post['text'] ?? '').toString().trim();
+                          if (raw.isEmpty) return;
+                          await Clipboard.setData(ClipboardData(text: raw));
+                          if (!kIsWeb) HapticFeedback.lightImpact();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                const SnackBar(
+                                  content: Text("Copied to clipboard"),
+                                  behavior: SnackBarBehavior.floating,
+                                  duration: Duration(seconds: 2),
+                                ),
+                              );
+                          }
+                        }
                         if (val == 'edit') {
                           _showEditDialog(context, ref, postId,
                               post['text']?.toString() ?? "");
@@ -293,8 +264,41 @@ class PostCard extends ConsumerWidget {
                         }
                       },
                       itemBuilder: (c) => [
-                        if (isMyPost) const PopupMenuItem(value: 'edit', child: Row(children: [Icon(Icons.edit, size: 16), SizedBox(width: 8), Text("Edit", style: TextStyle(fontSize: 13))])),
-                        if (canDelete) const PopupMenuItem(value: 'delete', child: Row(children: [Icon(Icons.delete, color: Colors.red, size: 16), SizedBox(width: 8), Text("Delete", style: TextStyle(color: Colors.red, fontSize: 13))]))
+                        if ((post['text'] ?? '').toString().trim().isNotEmpty)
+                          const PopupMenuItem(
+                            value: 'copy',
+                            child: Row(
+                              children: [
+                                Icon(Icons.copy_rounded, size: 16),
+                                SizedBox(width: 8),
+                                Text("Copy Text", style: TextStyle(fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                        if (isMyPost && postId.isNotEmpty)
+                          const PopupMenuItem(
+                            value: 'edit',
+                            child: Row(
+                              children: [
+                                Icon(Icons.edit, size: 16),
+                                SizedBox(width: 8),
+                                Text("Edit", style: TextStyle(fontSize: 13)),
+                              ],
+                            ),
+                          ),
+                        if (canDelete && postId.isNotEmpty)
+                          const PopupMenuItem(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                Icon(Icons.delete, color: Colors.red, size: 16),
+                                SizedBox(width: 8),
+                                Text("Delete",
+                                    style: TextStyle(
+                                        color: Colors.red, fontSize: 13)),
+                              ],
+                            ),
+                          ),
                       ],
                     ),
                   )
@@ -302,43 +306,16 @@ class PostCard extends ConsumerWidget {
             ),
           ),
 
-          if (post['text'] != null && post['text'].toString().isNotEmpty) ...[
-            Builder(
-              builder: (context) {
-                final String fullText = post['text'].toString();
-                // Extract only standalone URLs (never URLs inside Markdown `[label](https://...)` links)
-                final bareUrlMatch =
-                    RegExp(r'(?<!\()https?:\/\/[^\s\)]+', caseSensitive: false)
-                        .firstMatch(fullText);
-                final String? rawUrlMatch = bareUrlMatch?.group(0);
-                final String? extractedUrl =
-                    rawUrlMatch?.replaceAll(RegExp(r'[).,;:!?]+$'), '');
-                final String cleanText = rawUrlMatch != null
-                    ? fullText.replaceFirst(rawUrlMatch, '').trim()
-                    : fullText;
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (cleanText.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-                        child: ExpandableMarkdownText(
-                          text: cleanText,
-                          maxLines: 3,
-                          textColor: textColor,
-                        ),
-                      ),
-                    if (extractedUrl != null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        child: _buildLinkCard(extractedUrl, isDark),
-                      ),
-                  ],
-                );
-              }
+          if (post['text'] != null && post['text'].toString().trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+              child: ExpandableMarkdownText(
+                text: post['text'].toString(),
+                maxLines: 3,
+                textColor: textColor,
+                onHashtagTap: (tag) => _handleHashtagTap(context, ref, tag),
+              ),
             ),
-          ],
 
           if (images.isNotEmpty)
             Padding(
@@ -412,6 +389,11 @@ class PostCard extends ConsumerWidget {
               children: [
                 Expanded(
                   child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      minimumSize: const Size(0, 40),
+                    ),
                     icon: Icon(
                       post['isLikedByMe'] == true
                           ? Icons.favorite_rounded
@@ -421,14 +403,19 @@ class PostCard extends ConsumerWidget {
                           ? const Color(0xFFF43F5E)
                           : subTextColor,
                     ),
-                    label: Text(
-                      post['isLikedByMe'] == true ? "Liked" : "Like",
-                      style: AppFonts.text(
-                        color: post['isLikedByMe'] == true
-                            ? const Color(0xFFF43F5E)
-                            : subTextColor,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        post['isLikedByMe'] == true ? "Liked" : "Like",
+                        maxLines: 1,
+                        softWrap: false,
+                        style: AppFonts.text(
+                          color: post['isLikedByMe'] == true
+                              ? const Color(0xFFF43F5E)
+                              : subTextColor,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     onPressed: postId.isEmpty
@@ -445,13 +432,26 @@ class PostCard extends ConsumerWidget {
                 ),
                 Expanded(
                   child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      minimumSize: const Size(0, 40),
+                    ),
                     icon: Icon(Icons.mode_comment_outlined,
                         size: 16, color: subTextColor),
-                    label: Text("Comment",
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        "Comment",
+                        maxLines: 1,
+                        softWrap: false,
                         style: AppFonts.text(
-                            color: subTextColor,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600)),
+                          color: subTextColor,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                     onPressed: postId.isEmpty
                         ? null
                         : () => CommentsSheet.show(
@@ -463,20 +463,37 @@ class PostCard extends ConsumerWidget {
                 ),
                 Expanded(
                   child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      minimumSize: const Size(0, 40),
+                    ),
                     icon: Icon(Icons.share_outlined,
                         size: 16, color: subTextColor),
-                    label: Text("Share",
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        "Share",
+                        maxLines: 1,
+                        softWrap: false,
                         style: AppFonts.text(
-                            color: subTextColor,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600)),
+                          color: subTextColor,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                     onPressed: () async {
                       try {
                         final authorName =
                             author['fullName']?.toString().trim() ??
                                 'ASCON Alumni';
-                        final String link = postId.isNotEmpty
-                            ? AppConfig.shareUrl('post', postId)
+                        final String shareCode =
+                            (post['shareCode'] ?? '').toString().trim();
+                        final String publicId =
+                            shareCode.isNotEmpty ? shareCode : postId;
+                        final String link = publicId.isNotEmpty
+                            ? AppConfig.shareUrl('post', publicId)
                             : AppConfig.webAppUrl;
                         await SharePlus.instance.share(
                           ShareParams(
@@ -502,17 +519,19 @@ class PostCard extends ConsumerWidget {
   }
 }
 
-/// Upgraded Expandable Text Widget supporting Markdown formatting
+/// Upgraded Expandable Text Widget supporting Markdown formatting & real interactive Hashtags
 class ExpandableMarkdownText extends StatefulWidget {
   final String text;
   final int maxLines;
   final Color? textColor;
+  final ValueChanged<String>? onHashtagTap;
 
   const ExpandableMarkdownText({
     super.key,
     required this.text,
     this.maxLines = 3,
     this.textColor,
+    this.onHashtagTap,
   });
 
   @override
@@ -520,20 +539,150 @@ class ExpandableMarkdownText extends StatefulWidget {
 }
 
 class _ExpandableMarkdownTextState extends State<ExpandableMarkdownText> {
+  static final RegExp _hashtagOnlyLineRegex =
+      RegExp(r'^(?:#[A-Za-z][A-Za-z0-9_]{1,49}\s*)+$');
+  static final RegExp _hashtagExtractRegex =
+      RegExp(r'#[A-Za-z][A-Za-z0-9_]{1,49}');
+  static final RegExp _inlineHashtagRegex =
+      RegExp(r'(?:^|(?<=\s))(#[A-Za-z][A-Za-z0-9_]{1,49})');
+  static final RegExp _bareUrlRegex =
+      RegExp(r'(?<!\()https?:\/\/[^\s\)]+', caseSensitive: false);
+
   bool _isExpanded = false;
+
+  /// Separates lines consisting exclusively of #Hashtags so they render as real interactive pills.
+  (String body, List<String> tags) _splitBodyAndHashtags(String raw) {
+    final List<String> bodyLines = [];
+    final List<String> extractedTags = [];
+    final Set<String> seenLower = {};
+
+    for (final line in raw.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty && _hashtagOnlyLineRegex.hasMatch(trimmed)) {
+        for (final m in _hashtagExtractRegex.allMatches(trimmed)) {
+          final tag = m.group(0)!;
+          if (seenLower.add(tag.toLowerCase())) {
+            extractedTags.add(tag);
+          }
+        }
+      } else {
+        bodyLines.add(line);
+      }
+    }
+
+    // Trim leading/trailing blank lines left behind after extracting hashtag lines
+    while (bodyLines.isNotEmpty && bodyLines.last.trim().isEmpty) {
+      bodyLines.removeLast();
+    }
+    while (bodyLines.isNotEmpty && bodyLines.first.trim().isEmpty) {
+      bodyLines.removeAt(0);
+    }
+
+    return (bodyLines.join('\n'), extractedTags);
+  }
+
+  /// Prepares Markdown so bare URLs and mid-sentence #Hashtags are both clickable.
+  String _decorateMarkdown(String body) {
+    // 1. Linkify standalone URLs not already inside Markdown `[label](url)`
+    String out = body.replaceAllMapped(_bareUrlRegex, (m) {
+      final raw = m.group(0)!;
+      final clean = raw.replaceAll(RegExp(r'[).,;:!?]+$'), '');
+      final trailing = raw.substring(clean.length);
+      return '[$clean]($clean)$trailing';
+    });
+
+    // 2. Linkify inline #Hashtags as bold custom-scheme links
+    out = out.replaceAllMapped(_inlineHashtagRegex, (m) {
+      final tag = m.group(1)!;
+      final cleanName = tag.substring(1);
+      return '**[$tag](hashtag://$cleanName)**';
+    });
+
+    return out;
+  }
+
+  Widget _buildHashtagPills(List<String> tags, bool isDark) {
+    final Color accent =
+        isDark ? const Color(0xFF34D399) : const Color(0xFF047857);
+    final Color hashTint =
+        isDark ? const Color(0xFFE6C367) : const Color(0xFF10B981);
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 2),
+      child: Wrap(
+        spacing: 7,
+        runSpacing: 7,
+        children: tags.map((tag) {
+          final String label = tag.startsWith('#') ? tag.substring(1) : tag;
+          return Material(
+            color: const Color(0xFF10B981)
+                .withValues(alpha: isDark ? 0.14 : 0.09),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(
+                color: const Color(0xFF10B981)
+                    .withValues(alpha: isDark ? 0.30 : 0.22),
+              ),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: widget.onHashtagTap != null
+                  ? () => widget.onHashtagTap!(tag)
+                  : null,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: '#',
+                        style: AppFonts.text(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: hashTint,
+                        ),
+                      ),
+                      TextSpan(
+                        text: label,
+                        style: AppFonts.text(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.text.isEmpty) return const SizedBox.shrink();
+    if (widget.text.trim().isEmpty) return const SizedBox.shrink();
+
+    final (bodyText, extractedTags) = _splitBodyAndHashtags(widget.text);
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color linkColor =
+        isDark ? const Color(0xFF34D399) : const Color(0xFF047857);
+    final Color headingColor = isDark ? Colors.white : const Color(0xFF0F172A);
+
+    if (bodyText.isEmpty && extractedTags.isNotEmpty) {
+      return _buildHashtagPills(extractedTags, isDark);
+    }
 
     return LayoutBuilder(
       builder: (context, size) {
-        // Strip out Markdown formatting to accurately calculate the plain text line height
-        final plainText = widget.text
-            .replaceAll(RegExp(r'\[([^\]]+)\]\([^\)]+\)'), r'$1') // Converts links to pure text
-            .replaceAll(RegExp(r'(\*\*|\*|~~|__)'), '') // Removes bold, italic, strikethrough
-            .replaceAll(RegExp(r'^\s*#+\s+', multiLine: true), '') // Removes header hashtags
-            .replaceAll(RegExp(r'^\s*[-*]\s+', multiLine: true), ''); // Removes bullet points only at line starts
+        final plainText = bodyText
+            .replaceAll(RegExp(r'\[([^\]]+)\]\([^\)]+\)'), r'$1')
+            .replaceAll(RegExp(r'(\*\*|\*|~~|__)'), '')
+            .replaceAll(RegExp(r'^\s*#+\s+', multiLine: true), '')
+            .replaceAll(RegExp(r'^\s*[-*]\s+', multiLine: true), '');
 
         final bodyStyle = AppFonts.bodyCopy(color: widget.textColor);
         final span = TextSpan(text: plainText, style: bodyStyle);
@@ -553,44 +702,106 @@ class _ExpandableMarkdownTextState extends State<ExpandableMarkdownText> {
           tp.dispose();
         }
 
-        Widget buildMarkdown() => MarkdownBody(
-              selectable: true,
-              data: widget.text,
-              imageBuilder: (_, __, ___) => const SizedBox.shrink(),
-              styleSheet: MarkdownStyleSheet(
-                p: bodyStyle,
-                listBullet: bodyStyle,
-                a: bodyStyle.copyWith(
-                  color: Colors.blue,
-                  decoration: TextDecoration.underline,
-                  fontWeight: FontWeight.w500,
+        final String decoratedMd = _decorateMarkdown(bodyText);
+
+        Widget buildMarkdown() => AppSelectionArea(
+              child: MarkdownBody(
+                selectable: false,
+                data: decoratedMd,
+                imageBuilder: (_, __, ___) => const SizedBox.shrink(),
+                styleSheet: MarkdownStyleSheet(
+                  p: bodyStyle,
+                  pPadding: const EdgeInsets.only(bottom: 6),
+                  strong: bodyStyle.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: headingColor,
+                  ),
+                  em: bodyStyle.copyWith(fontStyle: FontStyle.italic),
+                  del: bodyStyle.copyWith(
+                    decoration: TextDecoration.lineThrough,
+                    color: isDark ? Colors.grey[400] : Colors.grey[600],
+                  ),
+                  h1: AppFonts.display(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: headingColor,
+                  ),
+                  h2: AppFonts.display(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w800,
+                    color: headingColor,
+                  ),
+                  h3: AppFonts.display(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: headingColor,
+                  ),
+                  listBullet: bodyStyle.copyWith(
+                    color: linkColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  blockquote: bodyStyle.copyWith(fontStyle: FontStyle.italic),
+                  blockquotePadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                  blockquoteDecoration: BoxDecoration(
+                    color: linkColor.withValues(alpha: isDark ? 0.12 : 0.06),
+                    borderRadius: const BorderRadius.horizontal(
+                      right: Radius.circular(8),
+                    ),
+                    border: Border(
+                      left: BorderSide(color: linkColor, width: 3),
+                    ),
+                  ),
+                  code: bodyStyle.copyWith(
+                    fontFamily: 'monospace',
+                    fontSize: 13,
+                    backgroundColor: isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : const Color(0xFFF1F5F9),
+                    color: linkColor,
+                  ),
+                  a: bodyStyle.copyWith(
+                    color: linkColor,
+                    decoration: TextDecoration.underline,
+                    decorationColor: linkColor.withValues(alpha: 0.55),
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              onTapLink: (text, href, title) async {
-                try {
-                  final uri = href != null ? Uri.tryParse(href) : null;
-                  if (uri != null &&
-                      const {'http', 'https', 'mailto', 'tel'}
-                          .contains(uri.scheme) &&
-                      await canLaunchUrl(uri)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                onTapLink: (text, href, title) async {
+                  if (href != null && href.startsWith('hashtag://')) {
+                    final tag = '#${href.substring('hashtag://'.length)}';
+                    widget.onHashtagTap?.call(tag);
+                    return;
                   }
-                } catch (_) {}
-              },
+                  try {
+                    final uri = href != null ? Uri.tryParse(href) : null;
+                    if (uri != null &&
+                        const {'http', 'https', 'mailto', 'tel'}
+                            .contains(uri.scheme) &&
+                        await canLaunchUrl(uri)) {
+                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    }
+                  } catch (_) {}
+                },
+              ),
             );
 
-        if (didExceed) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              _isExpanded
-                  ? buildMarkdown()
-                  : Text(
-                      plainText,
-                      maxLines: widget.maxLines,
-                      overflow: TextOverflow.ellipsis,
-                      style: bodyStyle,
-                    ),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (didExceed && !_isExpanded)
+              AppSelectionArea(
+                child: Text(
+                  plainText,
+                  maxLines: widget.maxLines,
+                  overflow: TextOverflow.ellipsis,
+                  style: bodyStyle,
+                ),
+              )
+            else
+              buildMarkdown(),
+            if (extractedTags.isNotEmpty && (!didExceed || _isExpanded))
+              _buildHashtagPills(extractedTags, isDark),
+            if (didExceed) ...[
               const SizedBox(height: 4),
               GestureDetector(
                 onTap: () {
@@ -599,20 +810,16 @@ class _ExpandableMarkdownTextState extends State<ExpandableMarkdownText> {
                   });
                 },
                 child: Text(
-                  _isExpanded ? "Show less" : "more",
+                  _isExpanded ? "Show less" : "Read more",
                   style: bodyStyle.copyWith(
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? Colors.green[300]
-                        : Theme.of(context).primaryColor,
-                    fontWeight: FontWeight.w600,
+                    color: linkColor,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
             ],
-          );
-        } else {
-          return buildMarkdown();
-        }
+          ],
+        );
       },
     );
   }

@@ -149,13 +149,19 @@ class DashboardNotifier extends StateNotifier<DashboardState> {
     
     if (!mounted) return;
 
-    String cachedName = prefs.getString('user_name') ?? state.fullName;
-
     Map<String, dynamic>? userMap;
     try {
       userMap = await _authService.getCachedUser();
     } catch (_) {}
     if (!mounted) return;
+
+    final String cachedUserFullName =
+        (userMap?['fullName'] ?? '').toString().trim();
+    String cachedName = (prefs.getString('user_name') ?? '').trim();
+    if (cachedName.isEmpty || cachedName == 'Alumni') {
+      cachedName =
+          cachedUserFullName.isNotEmpty ? cachedUserFullName : state.fullName;
+    }
 
     final String rawLocalProg =
         (userMap?['programmeTitle'] ?? '').toString().trim();

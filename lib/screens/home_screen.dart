@@ -390,56 +390,95 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
         bottomNavigationBar: isKeyboardOpen
             ? null
             : AnimatedSlide(
-                duration: const Duration(milliseconds: 300),
+                duration: const Duration(milliseconds: 280),
                 curve: Curves.easeOutCubic,
                 offset: _isBottomNavVisible ? Offset.zero : const Offset(0, 1.5),
-                child: SafeArea(
-                  top: false,
-                  child: SizedBox(
-                    height: 56,
-                    child: BottomAppBar(
-                  color: navBarColor,
-                  elevation: 8, 
-                  shadowColor: Colors.black.withValues(alpha: 0.1),
-                  clipBehavior: Clip.none,
-                  padding: EdgeInsets.zero,
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 560),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: <Widget>[
-                          _buildNavItem(label: "Home", icon: Icons.dashboard_outlined, activeIcon: Icons.dashboard, index: 0, color: navAccentColor, currentIndex: uiIndex),
-                          _buildNavItem(
-                            label: "Chat",
-                            icon: Icons.chat_bubble_outline,
-                            activeIcon: Icons.chat_bubble,
-                            index: 1,
-                            color: navAccentColor,
-                            currentIndex: uiIndex,
-                            showBadge: badgeState.hasUnreadMessages || badgeState.missedCallsCount > 0,
-                            badgeCount: badgeState.unreadMessageCount + badgeState.missedCallsCount,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: navBarColor,
+                    border: Border(
+                      top: BorderSide(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF0F172A)
+                            .withValues(alpha: isDark ? 0.30 : 0.06),
+                        blurRadius: 16,
+                        offset: const Offset(0, -4),
+                      ),
+                    ],
+                  ),
+                  child: SafeArea(
+                    top: false,
+                    child: SizedBox(
+                      height: 50,
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 560),
+                          child: Row(
+                            children: <Widget>[
+                              _buildNavItem(
+                                label: "Home",
+                                icon: Icons.home_outlined,
+                                activeIcon: Icons.home_rounded,
+                                index: 0,
+                                color: navAccentColor,
+                                currentIndex: uiIndex,
+                                isDark: isDark,
+                              ),
+                              _buildNavItem(
+                                label: "Chat",
+                                icon: Icons.chat_bubble_outline_rounded,
+                                activeIcon: Icons.chat_bubble_rounded,
+                                index: 1,
+                                color: navAccentColor,
+                                currentIndex: uiIndex,
+                                isDark: isDark,
+                                showBadge: badgeState.hasUnreadMessages ||
+                                    badgeState.missedCallsCount > 0,
+                                badgeCount: badgeState.unreadMessageCount +
+                                    badgeState.missedCallsCount,
+                              ),
+                              _buildNavItem(
+                                label: uiIndex == 2 ? "Post" : "Updates",
+                                icon: Icons.dynamic_feed_outlined,
+                                activeIcon: Icons.add_rounded,
+                                index: 2,
+                                color: navAccentColor,
+                                currentIndex: uiIndex,
+                                isDark: isDark,
+                              ),
+                              _buildNavItem(
+                                label: "Directory",
+                                icon: Icons.groups_outlined,
+                                activeIcon: Icons.groups_rounded,
+                                index: 3,
+                                color: navAccentColor,
+                                currentIndex: uiIndex,
+                                isDark: isDark,
+                              ),
+                              _buildNavItem(
+                                label: "Profile",
+                                icon: Icons.person_outline_rounded,
+                                activeIcon: Icons.person_rounded,
+                                index: 4,
+                                color: navAccentColor,
+                                currentIndex: uiIndex,
+                                isDark: isDark,
+                                imageUrl: dashboardState.profileImage,
+                              ),
+                            ],
                           ),
-                          _buildNavItem(label: "Updates", icon: Icons.add, activeIcon: Icons.add, index: 2, color: navAccentColor, currentIndex: uiIndex),
-                          _buildNavItem(label: "Directory", icon: Icons.list_alt, activeIcon: Icons.list, index: 3, color: navAccentColor, currentIndex: uiIndex),
-                          _buildNavItem(
-                            label: "Profile",
-                            icon: Icons.person_outline,
-                            activeIcon: Icons.person,
-                            index: 4,
-                            color: navAccentColor,
-                            currentIndex: uiIndex,
-                            imageUrl: dashboardState.profileImage,
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
       ),
     );
   }
@@ -470,177 +509,249 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
     );
   }
 
-  Widget _buildNavProfileIcon(String? imageUrl, bool isSelected, Color color, IconData icon, IconData activeIcon) {
+  Widget _buildNavProfileIcon(
+    String? imageUrl,
+    bool isSelected,
+    Color activeColor,
+    Color inactiveColor,
+    IconData icon,
+    IconData activeIcon,
+  ) {
+    final fallbackIcon = Icon(
+      isSelected ? activeIcon : icon,
+      color: isSelected ? activeColor : inactiveColor,
+      size: 20,
+    );
+
     if (imageUrl == null || imageUrl.trim().isEmpty) {
-      return Icon(isSelected ? activeIcon : icon, color: isSelected ? color : Colors.grey[400], size: 20);
+      return fallbackIcon;
     }
 
     final cleanUrl = imageUrl.toLowerCase().trim();
-    if (cleanUrl.contains('profile/picture') || cleanUrl.contains('default-user')) {
-      return Icon(isSelected ? activeIcon : icon, color: isSelected ? color : Colors.grey[400], size: 20);
+    if (cleanUrl.contains('profile/picture') ||
+        cleanUrl.contains('default-user')) {
+      return fallbackIcon;
     }
 
     Widget imageWidget;
     if (kIsWeb && imageUrl.startsWith('http')) {
       imageWidget = Image.network(
-        imageUrl, 
-        fit: BoxFit.cover, 
-        errorBuilder: (c, e, s) => Icon(isSelected ? activeIcon : icon, size: 16, color: Colors.grey[400])
+        imageUrl,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => fallbackIcon,
       );
     } else if (imageUrl.startsWith('http')) {
       imageWidget = CachedNetworkImage(
-        imageUrl: imageUrl, 
+        imageUrl: imageUrl,
         fit: BoxFit.cover,
-        placeholder: (c, u) => Container(color: Colors.grey[200]),
-        errorWidget: (c, u, e) => Icon(isSelected ? activeIcon : icon, size: 16, color: Colors.grey[400]),
+        placeholder: (_, __) => Container(color: Colors.grey[200]),
+        errorWidget: (_, __, ___) => fallbackIcon,
       );
     } else {
       try {
         String cleanBase64 = imageUrl;
-        if (cleanBase64.contains(',')) cleanBase64 = cleanBase64.split(',').last;
+        if (cleanBase64.contains(',')) {
+          cleanBase64 = cleanBase64.split(',').last;
+        }
         imageWidget = Image.memory(
-          base64Decode(cleanBase64), 
-          fit: BoxFit.cover, 
-          errorBuilder: (c, e, s) => Icon(isSelected ? activeIcon : icon, size: 16, color: Colors.grey[400])
+          base64Decode(cleanBase64),
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallbackIcon,
         );
-      } catch (e) {
-        imageWidget = Icon(isSelected ? activeIcon : icon, size: 16, color: Colors.grey[400]);
+      } catch (_) {
+        return fallbackIcon;
       }
     }
 
-    return Container(
-      width: 24, 
-      height: 24,
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      width: 22,
+      height: 22,
+      padding: EdgeInsets.all(isSelected ? 1.4 : 0.6),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        border: Border.all(color: isSelected ? color : Colors.transparent, width: 1.5),
+        border: Border.all(
+          color: isSelected
+              ? activeColor
+              : inactiveColor.withValues(alpha: 0.35),
+          width: isSelected ? 1.8 : 1.0,
+        ),
       ),
       child: ClipOval(child: imageWidget),
     );
   }
-  
- Widget _buildNavItem({
-    required String label, 
-    required IconData icon, 
-    required IconData activeIcon, 
-    required int index, 
-    required Color color, 
-    required int currentIndex, 
-    bool showBadge = false, 
-    int badgeCount = 0, 
-    String? imageUrl
-  }) {
-    final isSelected = currentIndex == index;
-    final isUpdates = index == 2; 
 
-    Widget iconContent = Stack(
-      clipBehavior: Clip.none,
-      children: [
-        if (imageUrl != null)
-          _buildNavProfileIcon(imageUrl, isSelected, color, icon, activeIcon)
-        else
-          Icon(
-            isSelected ? activeIcon : icon, 
-            color: isUpdates ? Colors.white : (isSelected ? color : Colors.grey[400]), 
-            size: isUpdates ? 24 : 20 
-          ),
-          
-        if (showBadge)
-          Positioned(
-            right: -4, top: -3,
-            child: Container(
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF43F5E),
-                shape: BoxShape.circle,
-                border: Border.all(color: Theme.of(context).cardColor, width: 1.2)
-              ),
-              constraints: const BoxConstraints(minWidth: 10, minHeight: 10),
-              child: badgeCount > 0
-                    ? Center(
-                        child: Text(
-                          badgeCount > 99 ? '99+' : '$badgeCount',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 8,
-                            fontWeight: FontWeight.bold,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      )
-                    : null, 
-            ),
-          )
-      ],
-    );
+  Widget _buildNavItem({
+    required String label,
+    required IconData icon,
+    required IconData activeIcon,
+    required int index,
+    required Color color,
+    required int currentIndex,
+    required bool isDark,
+    bool showBadge = false,
+    int badgeCount = 0,
+    String? imageUrl,
+  }) {
+    final bool isSelected = currentIndex == index;
+    final bool isUpdates = index == 2;
+    final Color inactiveColor =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final Color pillBg = isDark
+        ? const Color(0xFF10B981).withValues(alpha: 0.18)
+        : const Color(0xFF1B5E3A).withValues(alpha: 0.10);
+
+    Widget iconSlot;
 
     if (isUpdates) {
-      iconContent = SizedBox(
-        height: 24,
-        width: 42,
-        child: OverflowBox(
-          maxHeight: 60,
-          maxWidth: 60,
-          alignment: Alignment.bottomCenter,
-          child: Transform.translate(
-            offset: const Offset(0, -6),
-            child: Container(
-              padding: const EdgeInsets.all(9),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: isSelected
-                      ? const [Color(0xFF10B981), Color(0xFF14532D)]
-                      : const [Color(0xFF1B5E3A), Color(0xFF10B981)],
+      // Morphing Updates -> Post center pill aligned cleanly inside the bar
+      iconSlot = AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        width: 44,
+        height: 26,
+        decoration: BoxDecoration(
+          gradient: isSelected
+              ? const LinearGradient(
+                  colors: [Color(0xFF1B5E3A), Color(0xFF10B981)],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
+                )
+              : null,
+          color: isSelected ? null : pillBg,
+          borderRadius: BorderRadius.circular(13),
+          border: isSelected
+              ? null
+              : Border.all(
+                  color: const Color(0xFF10B981)
+                      .withValues(alpha: isDark ? 0.32 : 0.24),
                 ),
-                shape: BoxShape.circle,
-                boxShadow: [
+          boxShadow: isSelected
+              ? [
                   BoxShadow(
-                    color: const Color(0xFF10B981).withValues(alpha: 0.35),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
+                    color: const Color(0xFF10B981).withValues(alpha: 0.30),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
                   ),
-                ],
-              ),
-              child: iconContent,
+                ]
+              : null,
+        ),
+        child: Center(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            transitionBuilder: (child, anim) => ScaleTransition(
+              scale: anim,
+              child: FadeTransition(opacity: anim, child: child),
             ),
+            child: Icon(
+              isSelected ? activeIcon : icon,
+              key: ValueKey<bool>(isSelected),
+              color: isSelected ? Colors.white : color,
+              size: isSelected ? 20 : 18,
+            ),
+          ),
+        ),
+      );
+    } else {
+      iconSlot = AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+        width: 44,
+        height: 26,
+        decoration: BoxDecoration(
+          color: isSelected ? pillBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(13),
+        ),
+        child: Center(
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              if (imageUrl != null)
+                _buildNavProfileIcon(
+                  imageUrl,
+                  isSelected,
+                  color,
+                  inactiveColor,
+                  icon,
+                  activeIcon,
+                )
+              else
+                Icon(
+                  isSelected ? activeIcon : icon,
+                  color: isSelected ? color : inactiveColor,
+                  size: 20,
+                ),
+              if (showBadge)
+                Positioned(
+                  right: -6,
+                  top: -4,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 4, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF43F5E),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Theme.of(context).cardColor,
+                        width: 1.4,
+                      ),
+                    ),
+                    constraints:
+                        const BoxConstraints(minWidth: 14, minHeight: 14),
+                    child: badgeCount > 0
+                        ? Center(
+                            child: Text(
+                              badgeCount > 99 ? '99+' : '$badgeCount',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w800,
+                                height: 1.1,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+            ],
           ),
         ),
       );
     }
 
-    return InkWell(
-      onTap: () {
-        if (index == 1) { 
-          ref.read(chatProvider.notifier).loadConversations(); 
-        }
-        
-        if (index == 2 && currentIndex == 2) {
-          CreatePostSheet.show(context);
-          return;
-        }
-
-        _goBranch(index);
-      },
-      borderRadius: BorderRadius.circular(30),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 4.0),
+    return Expanded(
+      child: InkWell(
+        onTap: () {
+          if (!kIsWeb) HapticFeedback.selectionClick();
+          if (index == 1) {
+            ref.read(chatProvider.notifier).loadConversations();
+          }
+          if (index == 2 && currentIndex == 2) {
+            CreatePostSheet.show(context);
+            return;
+          }
+          _goBranch(index);
+        },
+        splashColor: color.withValues(alpha: 0.10),
+        highlightColor: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            iconContent,
-            SizedBox(height: isUpdates ? 0 : 2), 
-            Transform.translate(
-              offset: isUpdates ? const Offset(0, -2) : Offset.zero, 
-              child: Text(
-                label, 
-                style: AppFonts.text(
-                  fontSize: 9, 
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal, 
-                  color: isSelected ? color : Colors.grey[400]
-                )
+            iconSlot,
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppFonts.text(
+                fontSize: 10,
+                height: 1.05,
+                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                color: isSelected ? color : inactiveColor,
+                letterSpacing: -0.1,
               ),
             ),
           ],
@@ -1036,7 +1147,7 @@ class _DashboardViewState extends ConsumerState<DashboardView>
     }
 
     final Widget composerCard = HomeWelcomeComposerCard(
-      firstName: dashboardState.firstName,
+      fullName: dashboardState.fullName,
       profileImage: dashboardState.profileImage,
       programme: dashboardState.programme,
       year: dashboardState.year,

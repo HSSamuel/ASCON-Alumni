@@ -7,9 +7,12 @@ import 'package:ascon_mobile/config/theme.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:vibration/vibration.dart';
 
+import '../../../utils/rich_text_editing_controller.dart';
 import '../../../viewmodels/profile_view_model.dart';
 import '../../../viewmodels/updates_view_model.dart';
 import '../../robust_avatar.dart';
+
+typedef _LinkData = Map<String, String>;
 
 class _PickedPhoto {
   final XFile file;
@@ -79,7 +82,7 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
   static final RegExp _allowedImgExt =
       RegExp(r'\.(jpg|jpeg|png|webp)$', caseSensitive: false);
 
-  final TextEditingController _textController = TextEditingController();
+  final RichTextEditingController _textController = RichTextEditingController();
   final FocusNode _textFocusNode = FocusNode();
   final List<_PickedPhoto> _selectedPhotos = [];
 
@@ -138,74 +141,104 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
     }
   }
 
-  void _insertMarkdown(String prefix, String suffix, {bool isLink = false}) {
+  void _applyStyle(int bit) {
     if (_isPreviewMode) {
       setState(() => _isPreviewMode = false);
     }
-    final text = _textController.text;
-    final selection = _textController.selection;
-
-    if (isLink) {
-      final bool hasValidSel =
-          selection.isValid && selection.start >= 0 && selection.end <= text.length;
-      final selectedText = hasValidSel ? selection.textInside(text) : '';
-      final String label = selectedText.isNotEmpty ? selectedText : 'link text';
-      const String placeholderUrl = 'https://';
-      final String replacement = '[$label]($placeholderUrl)';
-
-      if (text.length - selectedText.length + replacement.length > _maxPostChars) {
-        setState(() => _inlineError = "Post cannot exceed $_maxPostChars characters.");
-        return;
-      }
-
-      final int start = hasValidSel ? selection.start : text.length;
-      final int end = hasValidSel ? selection.end : text.length;
-      _textController.text = text.replaceRange(start, end, replacement);
-
-      // Select the label if none was highlighted, otherwise place cursor inside the URL
-      if (selectedText.isEmpty) {
-        _textController.selection = TextSelection(
-          baseOffset: start + 1,
-          extentOffset: start + 1 + label.length,
-        );
-      } else {
-        final urlStart = start + label.length + 3;
-        _textController.selection = TextSelection(
-          baseOffset: urlStart,
-          extentOffset: urlStart + placeholderUrl.length,
-        );
-      }
-      _textFocusNode.requestFocus();
-      return;
-    }
-
-    if (text.length + prefix.length + suffix.length > _maxPostChars) {
-      setState(() => _inlineError = "Post cannot exceed $_maxPostChars characters.");
-      return;
-    }
-
-    if (!selection.isValid || selection.start < 0 || selection.end > text.length) {
-      _textController.text = text + prefix + suffix;
-      _textController.selection = TextSelection.collapsed(
-        offset: _textController.text.length - suffix.length,
-      );
-      _textFocusNode.requestFocus();
-      return;
-    }
-
-    final selectedText = selection.textInside(text);
-    final newText = text.replaceRange(
-      selection.start,
-      selection.end,
-      '$prefix$selectedText$suffix',
-    );
-
-    _textController.text = newText;
-    _textController.selection = TextSelection(
-      baseOffset: selection.start + prefix.length,
-      extentOffset: selection.start + prefix.length + selectedText.length,
-    );
+    _textController.toggleStyle(bit);
     _textFocusNode.requestFocus();
+  }
+
+  void _toggleBullet() {
+    if (_isPreviewMode) {
+      setState(() => _isPreviewMode = false);
+    }
+    _textController.toggleBulletList();
+    _textFocusNode.requestFocus();
+  }
+
+  Future<void> _showInsertLinkDialog() async {
+    if (_isPreviewMode) {
+      setState(() => _isPreviewMode = false);
+    }
+    final sel = _textController.selection;
+    final String selected = (sel.isValid && !sel.isCollapsed)
+        ? sel.textInside(_textController.text).trim()
+        : '';
+
+    final labelCtrl = TextEditingController(text: selected);
+    final urlCtrl = TextEditingController();
+
+    try {
+      final result = await showDialog<_LinkData>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text(
+            "Insert Link",
+            style: AppFonts.display(fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: labelCtrl,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: "Display Text",
+                  hintText: "e.g. Register Here",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: urlCtrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: "Website URL",
+                  hintText: "https://ascon.gov.ng",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Cancel"),
+            ),
+            FilledButton(
+              onPressed: () {
+                final u = urlCtrl.text.trim();
+                final l = labelCtrl.text.trim();
+                if (u.isEmpty) return;
+                Navigator.pop(ctx, {
+                  'label': l.isNotEmpty ? l : u,
+                  'url': u,
+                });
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF1B5E3A),
+                foregroundColor: Colors.white,
+              ),
+              child: const Text("Insert"),
+            ),
+          ],
+        ),
+      );
+
+      if (result != null && mounted) {
+        _textController.insertLink(
+          label: result['label']!,
+          url: result['url']!,
+        );
+        _textFocusNode.requestFocus();
+      }
+    } finally {
+      labelCtrl.dispose();
+      urlCtrl.dispose();
+    }
   }
 
   Future<void> _pickImages() async {
@@ -268,6 +301,15 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
     if (_textController.text.trim().isEmpty && _selectedPhotos.isEmpty) return;
     if (_isPostingLocal) return;
 
+    final String serializedMarkdown = _textController.toMarkdown().trim();
+    if (serializedMarkdown.length > _maxPostChars) {
+      setState(() {
+        _inlineError =
+            "Formatted post exceeds $_maxPostChars characters. Please shorten slightly.";
+      });
+      return;
+    }
+
     setState(() {
       _isPostingLocal = true;
       _inlineError = null;
@@ -276,7 +318,7 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
     String? error;
     try {
       error = await ref.read(updatesProvider.notifier).createPost(
-            _textController.text.trim(),
+            serializedMarkdown,
             _selectedPhotos.map((p) => p.file).toList(),
           );
     } catch (_) {
@@ -602,7 +644,7 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: MarkdownBody(
-                          data: _textController.text.trim(),
+                          data: _textController.toMarkdown().trim(),
                           imageBuilder: (_, __, ___) => const SizedBox.shrink(),
                           styleSheet: MarkdownStyleSheet(
                             p: AppFonts.text(
@@ -755,60 +797,65 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
               ),
             ),
 
-            // 5. EXPANDABLE FORMATTING STRIP
+            // 5. EXPANDABLE WYSIWYG FORMATTING STRIP (ACTIVE STATE HIGHLIGHTS)
             AnimatedCrossFade(
               duration: const Duration(milliseconds: 180),
               crossFadeState: _showFormattingBar
                   ? CrossFadeState.showFirst
                   : CrossFadeState.showSecond,
-              firstChild: Container(
-                margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: subtleFill,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _formatBtn(
-                      icon: Icons.format_bold_rounded,
-                      tooltip: 'Bold',
-                      color: accentColor,
-                      onTap: () => _insertMarkdown('**', '**'),
-                    ),
-                    _formatBtn(
-                      icon: Icons.format_italic_rounded,
-                      tooltip: 'Italic',
-                      color: accentColor,
-                      onTap: () => _insertMarkdown('*', '*'),
-                    ),
-                    _formatBtn(
-                      icon: Icons.strikethrough_s_rounded,
-                      tooltip: 'Strikethrough',
-                      color: accentColor,
-                      onTap: () => _insertMarkdown('~~', '~~'),
-                    ),
-                    _formatBtn(
-                      icon: Icons.format_list_bulleted_rounded,
-                      tooltip: 'Bullet List',
-                      color: accentColor,
-                      onTap: () {
-                        final sel = _textController.selection;
-                        final atLineStart = !sel.isValid ||
-                            sel.start <= 0 ||
-                            sel.start > _textController.text.length ||
-                            _textController.text[sel.start - 1] == '\n';
-                        _insertMarkdown(atLineStart ? '- ' : '\n- ', '');
-                      },
-                    ),
-                    _formatBtn(
-                      icon: Icons.link_rounded,
-                      tooltip: 'Insert Link',
-                      color: accentColor,
-                      onTap: () => _insertMarkdown('', '', isLink: true),
-                    ),
-                  ],
+              firstChild: ListenableBuilder(
+                listenable: _textController,
+                builder: (_, __) => Container(
+                  margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: subtleFill,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _formatBtn(
+                        icon: Icons.format_bold_rounded,
+                        tooltip: 'Bold',
+                        color: accentColor,
+                        isActive: _textController.isBoldActive,
+                        onTap: () =>
+                            _applyStyle(RichTextEditingController.boldBit),
+                      ),
+                      _formatBtn(
+                        icon: Icons.format_italic_rounded,
+                        tooltip: 'Italic',
+                        color: accentColor,
+                        isActive: _textController.isItalicActive,
+                        onTap: () =>
+                            _applyStyle(RichTextEditingController.italicBit),
+                      ),
+                      _formatBtn(
+                        icon: Icons.strikethrough_s_rounded,
+                        tooltip: 'Strikethrough',
+                        color: accentColor,
+                        isActive: _textController.isStrikeActive,
+                        onTap: () =>
+                            _applyStyle(RichTextEditingController.strikeBit),
+                      ),
+                      _formatBtn(
+                        icon: Icons.format_list_bulleted_rounded,
+                        tooltip: 'Bullet List',
+                        color: accentColor,
+                        isActive: _textController.isBulletLineActive,
+                        onTap: _toggleBullet,
+                      ),
+                      _formatBtn(
+                        icon: Icons.link_rounded,
+                        tooltip: 'Insert Link',
+                        color: accentColor,
+                        isActive: false,
+                        onTap: _showInsertLinkDialog,
+                      ),
+                    ],
+                  ),
                 ),
               ),
               secondChild: const SizedBox.shrink(),
@@ -965,13 +1012,28 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
     required IconData icon,
     required String tooltip,
     required Color color,
+    required bool isActive,
     required VoidCallback onTap,
   }) {
-    return IconButton(
-      icon: Icon(icon, size: 20, color: color),
-      tooltip: tooltip,
-      visualDensity: VisualDensity.compact,
-      onPressed: _isPostingLocal ? null : onTap,
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: isActive ? color : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _isPostingLocal ? null : onTap,
+          child: SizedBox(
+            width: 36,
+            height: 34,
+            child: Icon(
+              icon,
+              size: 19,
+              color: isActive ? Colors.white : color,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

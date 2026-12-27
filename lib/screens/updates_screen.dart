@@ -52,6 +52,18 @@ class _UpdatesScreenState extends ConsumerState<UpdatesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String>(
+      updatesProvider.select((s) => s.searchQuery),
+      (_, nextQuery) {
+        if (_searchController.text != nextQuery) {
+          _searchController.text = nextQuery;
+          _searchController.selection = TextSelection.collapsed(
+            offset: nextQuery.length,
+          );
+        }
+      },
+    );
+
     final updateState = ref.watch(updatesProvider);
     final profileState = ref.watch(profileProvider);
     final notifier = ref.read(updatesProvider.notifier);

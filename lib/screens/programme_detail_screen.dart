@@ -119,8 +119,11 @@ class _ProgrammeDetailScreenState extends State<ProgrammeDetailScreen> {
     String description,
   ) async {
     try {
-      final String link = id.isNotEmpty
-          ? AppConfig.shareUrl('programme', id)
+      final String shareCode =
+          (_programme['shareCode'] ?? '').toString().trim();
+      final String publicId = shareCode.isNotEmpty ? shareCode : id;
+      final String link = publicId.isNotEmpty
+          ? AppConfig.shareUrl('programme', publicId)
           : AppConfig.webAppUrl;
       final String shareText = "$title\n$link";
 

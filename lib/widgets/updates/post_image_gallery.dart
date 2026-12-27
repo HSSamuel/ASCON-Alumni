@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -9,20 +10,77 @@ class PostImageGallery extends StatelessWidget {
 
   const PostImageGallery({super.key, required this.images, required this.isDark});
 
-  Widget _buildImage(BuildContext context, int index, {BoxFit fit = BoxFit.cover}) {
-    return GestureDetector(
-      onTap: () => Navigator.of(context, rootNavigator: true).push(
-        MaterialPageRoute(builder: (_) => FullScreenGallery(images: images, initialIndex: index)),
+  void _openGallery(BuildContext context, int index) {
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        builder: (_) => FullScreenGallery(images: images, initialIndex: index),
       ),
-      child: CachedNetworkImage(
-        imageUrl: images[index],
-        memCacheWidth: images.length == 1 ? 1200 : 800,
+    );
+  }
+
+  Widget _buildNetworkImg(
+    String url, {
+    required BoxFit fit,
+    bool isBackdrop = false,
+    int cacheWidth = 900,
+  }) {
+    if (kIsWeb) {
+      return Image.network(
+        url,
         fit: fit,
-        placeholder: (context, url) => Container(color: isDark ? Colors.grey[900] : Colors.grey[200]),
-        errorWidget: (context, url, error) => Container(
-          color: isDark ? Colors.grey[900] : Colors.grey[200], 
-          child: const Icon(Icons.broken_image, color: Colors.grey)
-        ),
+        loadingBuilder: isBackdrop
+            ? null
+            : (context, child, progress) {
+                if (progress == null) return child;
+                return SizedBox(
+                  height: 260,
+                  width: double.infinity,
+                  child: Container(
+                    color: isDark ? Colors.grey[900] : Colors.grey[200],
+                    alignment: Alignment.center,
+                    child: const CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                );
+              },
+        errorBuilder: (_, __, ___) => isBackdrop
+            ? const SizedBox.shrink()
+            : Container(
+                height: 240,
+                color: isDark ? Colors.grey[900] : Colors.grey[200],
+                alignment: Alignment.center,
+                child: const Icon(Icons.broken_image, color: Colors.grey),
+              ),
+      );
+    }
+
+    return CachedNetworkImage(
+      imageUrl: url,
+      memCacheWidth: isBackdrop ? 200 : cacheWidth,
+      fit: fit,
+      placeholder: (_, __) => isBackdrop
+          ? const SizedBox.shrink()
+          : Container(
+              height: 260,
+              color: isDark ? Colors.grey[900] : Colors.grey[200],
+            ),
+      errorWidget: (_, __, ___) => isBackdrop
+          ? const SizedBox.shrink()
+          : Container(
+              height: 240,
+              color: isDark ? Colors.grey[900] : Colors.grey[200],
+              alignment: Alignment.center,
+              child: const Icon(Icons.broken_image, color: Colors.grey),
+            ),
+    );
+  }
+
+  Widget _buildGridTile(BuildContext context, int index) {
+    return GestureDetector(
+      onTap: () => _openGallery(context, index),
+      child: _buildNetworkImg(
+        images[index],
+        fit: BoxFit.cover,
+        cacheWidth: 800,
       ),
     );
   }
@@ -31,83 +89,174 @@ class PostImageGallery extends StatelessWidget {
   Widget build(BuildContext context) {
     if (images.isEmpty) return const SizedBox.shrink();
 
-    const double spacing = 2.0;
+    const double spacing = 3.0;
 
-    // 1 Image: Preserve full flyer/portrait framing without clipping
+    // 1 Image: Ambient blurred backdrop + crisp floating poster (zero grey bars, zero flyer clipping)
     if (images.length == 1) {
-      return Container(
-        width: double.infinity,
-        constraints: const BoxConstraints(minHeight: 180, maxHeight: 480),
-        color: isDark ? const Color(0xFF141414) : const Color(0xFFF3F4F6),
-        alignment: Alignment.center,
-        child: _buildImage(context, 0, fit: BoxFit.contain),
-      );
-    }
-
-    // 2 Images: Split 50/50 horizontally
-    if (images.length == 2) {
-      return SizedBox(
-        height: 250,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(child: _buildImage(context, 0)),
-            const SizedBox(width: spacing),
-            Expanded(child: _buildImage(context, 1)),
-          ],
-        ),
-      );
-    }
-
-    // 3 or more Images: 1 large on left, 2 stacked on right
-    return SizedBox(
-      height: 320,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            flex: 2,
-            child: _buildImage(context, 0),
-          ),
-          const SizedBox(width: spacing),
-          Expanded(
-            flex: 1,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      final String url = images.first;
+      return GestureDetector(
+        onTap: () => _openGallery(context, 0),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: SizedBox(
+            width: double.infinity,
+            height: 360,
+            child: Stack(
+              fit: StackFit.expand,
               children: [
-                Expanded(child: _buildImage(context, 1)),
-                const SizedBox(height: spacing),
-                Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      _buildImage(context, 2),
-                      // Overlay for more than 3 images
-                      if (images.length > 3)
-                        GestureDetector(
-                          onTap: () => Navigator.of(context, rootNavigator: true).push(
-                            MaterialPageRoute(builder: (_) => FullScreenGallery(images: images, initialIndex: 2)),
+                // Blurred ambient backdrop
+                ClipRect(
+                  child: Transform.scale(
+                    scale: 1.15,
+                    child: ImageFiltered(
+                      imageFilter: ImageFilter.blur(
+                        sigmaX: 22,
+                        sigmaY: 22,
+                        tileMode: TileMode.clamp,
+                      ),
+                      child: _buildNetworkImg(
+                        url,
+                        fit: BoxFit.cover,
+                        isBackdrop: true,
+                      ),
+                    ),
+                  ),
+                ),
+                // Soft contrast scrim
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: isDark ? 0.40 : 0.18),
+                        Colors.black.withValues(alpha: isDark ? 0.56 : 0.30),
+                      ],
+                    ),
+                  ),
+                ),
+                // Crisp centered uncropped image
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(11),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.30),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
                           ),
-                          child: Container(
-                            color: Colors.black.withValues(alpha: 0.5),
-                            alignment: Alignment.center,
-                            child: Text(
-                              '+${images.length - 3}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
+                        ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(11),
+                        child: _buildNetworkImg(
+                          url,
+                          fit: BoxFit.contain,
+                          cacheWidth: 1200,
                         ),
-                    ],
+                      ),
+                    ),
+                  ),
+                ),
+                // Subtle glass expand pill
+                Positioned(
+                  right: 10,
+                  bottom: 10,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.22),
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.open_in_full_rounded,
+                      color: Colors.white,
+                      size: 14,
+                    ),
                   ),
                 ),
               ],
             ),
           ),
-        ],
+        ),
+      );
+    }
+
+    // 2 Images: Split 50/50 horizontally
+    if (images.length == 2) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: SizedBox(
+          height: 260,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: _buildGridTile(context, 0)),
+              const SizedBox(width: spacing),
+              Expanded(child: _buildGridTile(context, 1)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // 3 or more Images: 1 large on left, 2 stacked on right
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        height: 320,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              flex: 2,
+              child: _buildGridTile(context, 0),
+            ),
+            const SizedBox(width: spacing),
+            Expanded(
+              flex: 1,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _buildGridTile(context, 1)),
+                  const SizedBox(height: spacing),
+                  Expanded(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _buildGridTile(context, 2),
+                        if (images.length > 3)
+                          GestureDetector(
+                            onTap: () => _openGallery(context, 2),
+                            child: Container(
+                              color: Colors.black.withValues(alpha: 0.52),
+                              alignment: Alignment.center,
+                              child: Text(
+                                '+${images.length - 3}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

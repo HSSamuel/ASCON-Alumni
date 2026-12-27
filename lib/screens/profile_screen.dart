@@ -14,6 +14,7 @@ import '../services/biometric_service.dart';
 import '../services/notification_service.dart';
 import '../viewmodels/profile_view_model.dart';
 import '../utils/presence_formatter.dart';
+import '../widgets/app_selection_area.dart';
 import '../widgets/shimmer_utils.dart';
 import '../widgets/full_screen_image.dart';
 
@@ -169,8 +170,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     required String userId,
     required String fullName,
   }) async {
-    final String link = userId.isNotEmpty
-        ? AppConfig.shareUrl('alumni', userId)
+    final userProfile = ref.read(profileProvider).userProfile;
+    final String shareCode =
+        (userProfile?['shareCode'] ?? '').toString().trim();
+    final String publicId = shareCode.isNotEmpty ? shareCode : userId;
+    final String link = publicId.isNotEmpty
+        ? AppConfig.shareUrl('alumni', publicId)
         : AppConfig.webAppUrl;
     final String shareText = link;
     try {
@@ -1711,12 +1716,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
           ),
           const SizedBox(height: 12),
           if (bio.isNotEmpty)
-            Text(
-              bio,
-              style: AppFonts.text(
-                fontSize: 14.5,
-                color: textColor,
-                height: 1.55,
+            AppSelectionArea(
+              child: Text(
+                bio,
+                style: AppFonts.bodyCopy(color: textColor),
               ),
             )
           else

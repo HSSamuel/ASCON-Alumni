@@ -70,9 +70,11 @@ class AppFonts {
     double? decorationThickness,
   }) {
     final FontWeight? normalizedWeight =
-        fontWeight == FontWeight.w900 ? FontWeight.w700 : fontWeight;
-    final double? effectiveSpacing =
-        letterSpacing ?? ((fontSize != null && fontSize >= 20) ? -0.2 : null);
+        fontWeight == FontWeight.w900 ? FontWeight.w800 : fontWeight;
+    final double? effectiveSpacing = letterSpacing ??
+        ((fontSize != null && fontSize >= 20)
+            ? -0.25
+            : ((fontSize != null && fontSize >= 16) ? -0.1 : null));
 
     return _buildNative(
       textStyle: textStyle,
@@ -229,7 +231,7 @@ class AppFonts {
   static TextStyle bodyCopy({Color? color, FontWeight? fontWeight}) => body(
         fontSize: 14,
         fontWeight: fontWeight ?? FontWeight.w400,
-        height: 1.43,
+        height: 1.5,
         color: color,
       );
 
@@ -333,7 +335,7 @@ class AppTheme {
 
     textSelectionTheme: TextSelectionThemeData(
       cursorColor: primaryGreen,
-      selectionColor: primaryGreen.withValues(alpha: 0.3),
+      selectionColor: accentMint.withValues(alpha: 0.26),
       selectionHandleColor: primaryGreen,
     ),
 
@@ -403,9 +405,9 @@ class AppTheme {
     dividerColor: const Color(0xFF26312D),
 
     textSelectionTheme: TextSelectionThemeData(
-      cursorColor: accentMint,
-      selectionColor: accentMint.withValues(alpha: 0.3),
-      selectionHandleColor: accentMint,
+      cursorColor: const Color(0xFF34D399),
+      selectionColor: const Color(0xFF34D399).withValues(alpha: 0.30),
+      selectionHandleColor: const Color(0xFF34D399),
     ),
 
     appBarTheme: AppBarTheme(

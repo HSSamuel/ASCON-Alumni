@@ -1,14 +1,17 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:ascon_mobile/config/theme.dart';
 import 'package:intl/intl.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/chat_objects.dart';
-import '../../viewmodels/chat_view_model.dart'; 
+import '../../viewmodels/chat_view_model.dart';
+import '../app_selection_area.dart';
 import '../full_screen_image.dart'; 
 
 class MessageBubble extends ConsumerWidget { 
@@ -128,21 +131,34 @@ class MessageBubble extends ConsumerWidget {
                     onEdit(msg.id);
                   },
                 ),
-              if (msg.text.isNotEmpty)
+              if (msg.text.isNotEmpty) ...[
                 ListTile(
-                  leading: const Icon(Icons.copy),
-                  title: const Text("Copy"),
+                  leading: const Icon(Icons.copy_rounded),
+                  title: const Text("Copy Message"),
                   onTap: () {
                     Clipboard.setData(ClipboardData(text: msg.text));
+                    if (!kIsWeb) HapticFeedback.lightImpact();
                     Navigator.pop(ctx);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text("Message copied"),
-                        duration: Duration(seconds: 1),
-                      ),
-                    );
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text("Copied to clipboard"),
+                          behavior: SnackBarBehavior.floating,
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
                   },
                 ),
+                ListTile(
+                  leading: const Icon(Icons.select_all_rounded),
+                  title: const Text("Select & Highlight Text"),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showSelectTextSheet(context);
+                  },
+                ),
+              ],
               if (isPersisted)
                 ListTile(
                   leading: const Icon(Icons.check_box_outlined),
@@ -200,6 +216,114 @@ class MessageBubble extends ConsumerWidget {
                   },
                 ),
             ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showSelectTextSheet(BuildContext context) {
+    final bool dark = Theme.of(context).brightness == Brightness.dark;
+    final Color cardColor = Theme.of(context).cardColor;
+    final Color textColor = dark ? Colors.white : const Color(0xFF0F172A);
+    final Color subColor = dark ? Colors.grey[400]! : const Color(0xFF64748B);
+    final Color accentColor =
+        dark ? const Color(0xFF34D399) : Theme.of(context).primaryColor;
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      useSafeArea: true,
+      backgroundColor: cardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(sheetCtx).height * 0.7,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: dark ? Colors.white24 : const Color(0xFFCBD5E1),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          "Select Text",
+                          style: AppFonts.display(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w800,
+                            color: textColor,
+                          ),
+                        ),
+                        Text(
+                          "Long-press and drag handles to copy any part",
+                          style: AppFonts.text(fontSize: 12, color: subColor),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: msg.text));
+                      if (!kIsWeb) HapticFeedback.lightImpact();
+                      Navigator.pop(sheetCtx);
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          const SnackBar(
+                            content: Text("Copied to clipboard"),
+                            behavior: SnackBarBehavior.floating,
+                            duration: Duration(seconds: 2),
+                          ),
+                        );
+                    },
+                    icon: Icon(Icons.copy_all_rounded,
+                        size: 16, color: accentColor),
+                    label: Text(
+                      "Copy All",
+                      style: AppFonts.text(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: accentColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 20),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: AppSelectionArea(
+                    child: _ChatFormattedText(
+                      text: msg.text,
+                      isMe: false,
+                      isDark: dark,
+                      isDeleted: false,
+                      fontSize: 16,
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -428,25 +552,11 @@ class MessageBubble extends ConsumerWidget {
                                         msg.type == 'audio')
                                     ? const EdgeInsets.only(top: 8)
                                     : EdgeInsets.zero,
-                                child: Text(
-                                  msg.text,
-                                  style: AppFonts.text(
-                                    fontSize: 15,
-                                    fontStyle: isDeletedMessage
-                                        ? FontStyle.italic
-                                        : FontStyle.normal,
-                                    color: isMe
-                                        ? (isDeletedMessage
-                                            ? Colors.white70
-                                            : Colors.white)
-                                        : (isDark
-                                            ? (isDeletedMessage
-                                                ? Colors.grey
-                                                : Colors.white)
-                                            : (isDeletedMessage
-                                                ? Colors.grey[600]
-                                                : Colors.black87)),
-                                  ),
+                                child: _ChatFormattedText(
+                                  text: msg.text,
+                                  isMe: isMe,
+                                  isDark: isDark,
+                                  isDeleted: isDeletedMessage,
                                 ),
                               ),
                           ],
@@ -927,5 +1037,152 @@ class _FileDownloadIconState extends ConsumerState<_FileDownloadIcon> {
               color: widget.iconColor,
             ),
     );
+  }
+}
+
+class _ChatFormattedText extends StatefulWidget {
+  final String text;
+  final bool isMe;
+  final bool isDark;
+  final bool isDeleted;
+  final double fontSize;
+
+  const _ChatFormattedText({
+    required this.text,
+    required this.isMe,
+    required this.isDark,
+    required this.isDeleted,
+    this.fontSize = 15,
+  });
+
+  @override
+  State<_ChatFormattedText> createState() => _ChatFormattedTextState();
+}
+
+class _ChatFormattedTextState extends State<_ChatFormattedText> {
+  final List<TapGestureRecognizer> _recognizers = [];
+
+  void _clearRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _clearRecognizers();
+    super.dispose();
+  }
+
+  Future<void> _launchLink(String raw) async {
+    try {
+      final uri = Uri.tryParse(raw);
+      if (uri != null &&
+          const {'http', 'https', 'mailto', 'tel'}.contains(uri.scheme) &&
+          await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _clearRecognizers();
+
+    final Color textColor = widget.isMe
+        ? (widget.isDeleted ? Colors.white70 : Colors.white)
+        : (widget.isDark
+            ? (widget.isDeleted ? Colors.grey : const Color(0xFFF3F4F6))
+            : (widget.isDeleted ? Colors.grey[600]! : const Color(0xFF0F172A)));
+
+    final baseStyle = AppFonts.body(
+      fontSize: widget.fontSize,
+      height: 1.44,
+      fontStyle: widget.isDeleted ? FontStyle.italic : FontStyle.normal,
+      color: textColor,
+    );
+
+    if (widget.isDeleted) {
+      return Text(widget.text, style: baseStyle);
+    }
+
+    final Color linkColor = widget.isMe
+        ? const Color(0xFFE6C367)
+        : (widget.isDark ? const Color(0xFF34D399) : const Color(0xFF047857));
+    final Color codeBg = widget.isMe
+        ? Colors.black.withValues(alpha: 0.22)
+        : (widget.isDark
+            ? Colors.white.withValues(alpha: 0.08)
+            : const Color(0xFFF1F5F9));
+
+    final tokenRegex = RegExp(
+      r'\*\*([^\*\n]+?)\*\*'
+      r'|\*([^\*\n]+?)\*'
+      r'|~~([^~\n]+?)~~'
+      r'|`([^`\n]+?)`'
+      r'|(https?:\/\/[^\s\)]+|mailto:[^\s\)]+|tel:\+?[0-9\-]+)',
+      caseSensitive: false,
+    );
+
+    final List<InlineSpan> spans = [];
+    int lastEnd = 0;
+
+    for (final match in tokenRegex.allMatches(widget.text)) {
+      if (match.start > lastEnd) {
+        spans.add(TextSpan(text: widget.text.substring(lastEnd, match.start)));
+      }
+      if (match.group(1) != null) {
+        spans.add(TextSpan(
+          text: match.group(1),
+          style: baseStyle.copyWith(fontWeight: FontWeight.w700),
+        ));
+      } else if (match.group(2) != null) {
+        spans.add(TextSpan(
+          text: match.group(2),
+          style: baseStyle.copyWith(fontStyle: FontStyle.italic),
+        ));
+      } else if (match.group(3) != null) {
+        spans.add(TextSpan(
+          text: match.group(3),
+          style: baseStyle.copyWith(decoration: TextDecoration.lineThrough),
+        ));
+      } else if (match.group(4) != null) {
+        spans.add(TextSpan(
+          text: ' ${match.group(4)} ',
+          style: baseStyle.copyWith(
+            fontFamily: 'monospace',
+            fontSize: widget.fontSize - 1,
+            backgroundColor: codeBg,
+          ),
+        ));
+      } else if (match.group(5) != null) {
+        final raw = match.group(5)!;
+        final clean = raw.replaceAll(RegExp(r'[).,;:!?]+$'), '');
+        final trailing = raw.substring(clean.length);
+        final rec = TapGestureRecognizer()..onTap = () => _launchLink(clean);
+        _recognizers.add(rec);
+        spans.add(TextSpan(
+          text: clean,
+          recognizer: rec,
+          style: baseStyle.copyWith(
+            color: linkColor,
+            fontWeight: FontWeight.w600,
+            decoration: TextDecoration.underline,
+            decorationColor: linkColor.withValues(alpha: 0.7),
+          ),
+        ));
+        if (trailing.isNotEmpty) {
+          spans.add(TextSpan(text: trailing));
+        }
+      }
+      lastEnd = match.end;
+    }
+
+    if (lastEnd < widget.text.length) {
+      spans.add(TextSpan(text: widget.text.substring(lastEnd)));
+    }
+
+    return Text.rich(TextSpan(style: baseStyle, children: spans));
   }
 }

@@ -11,6 +11,8 @@ import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../services/data_service.dart';
 
+typedef EventJsonMap = Map<String, dynamic>;
+
 class EventsState {
   final List<dynamic> events;
   final bool isLoading;
@@ -52,6 +54,7 @@ class EventsNotifier extends StateNotifier<EventsState> {
   // ✅ Safely reference the local Hive cache when available
   Box? get _cacheBox =>
       Hive.isBoxOpen('ascon_cache') ? Hive.box('ascon_cache') : null;
+  final Set<String> _rsvpingEventIds = {};
 
   EventsNotifier() : super(const EventsState()) {
     init();
@@ -174,6 +177,129 @@ class EventsNotifier extends StateNotifier<EventsState> {
     } catch (e) {
       return false;
     }
+  }
+
+  Future<EventJsonMap?> toggleRsvp(
+    String eventId, {
+    EventJsonMap? currentUserProfile,
+  }) async {
+    if (eventId.isEmpty || _rsvpingEventIds.contains(eventId)) return null;
+    _rsvpingEventIds.add(eventId);
+
+    final int idx = state.events.indexWhere(
+      (e) => e is Map && (e['_id'] ?? e['id'])?.toString() == eventId,
+    );
+
+    final List<dynamic> previousEvents = List<dynamic>.from(state.events);
+    final String myId = (currentUserProfile?['userId'] ??
+            currentUserProfile?['_id'] ??
+            await _authService.currentUserId ??
+            '')
+        .toString()
+        .trim();
+
+    // Optimistic update if event is currently in state
+    if (idx != -1 && mounted) {
+      final event = Map<String, dynamic>.from(state.events[idx] as Map);
+      final bool wasAttending = event['isAttending'] == true;
+      final bool nextAttending = !wasAttending;
+      final int prevCount = event['attendeesCount'] is num
+          ? (event['attendeesCount'] as num).toInt()
+          : 0;
+      final int nextCount = nextAttending
+          ? prevCount + 1
+          : (prevCount > 0 ? prevCount - 1 : 0);
+
+      final List<EventJsonMap> preview = (event['attendeePreview'] is List
+              ? (event['attendeePreview'] as List)
+                  .whereType()
+                  .map((m) => EventJsonMap.from(m))
+                  .toList()
+              : <EventJsonMap>[])
+          .where((m) =>
+              myId.isEmpty ||
+              (m['userId'] ?? m['_id'])?.toString() != myId)
+          .toList();
+
+      if (nextAttending && myId.isNotEmpty) {
+        preview.insert(0, {
+          '_id': myId,
+          'userId': myId,
+          'fullName':
+              currentUserProfile?['fullName']?.toString() ?? 'You',
+          'profilePicture':
+              currentUserProfile?['profilePicture']?.toString() ?? '',
+        });
+      }
+
+      event['isAttending'] = nextAttending;
+      event['attendeesCount'] = nextCount;
+      event['attendeePreview'] = preview.take(3).toList();
+
+      final updatedList = List<dynamic>.from(state.events);
+      updatedList[idx] = event;
+      state = state.copyWith(events: updatedList);
+    }
+
+    try {
+      final res = await _api.put('/api/events/$eventId/rsvp', {});
+      final dynamic rawData = res['data'];
+      if (rawData is Map) {
+        final serverMap = Map<String, dynamic>.from(rawData);
+        final bool serverAttending = serverMap['isAttending'] == true;
+        final int serverCount = serverMap['attendeesCount'] is num
+            ? (serverMap['attendeesCount'] as num).toInt()
+            : 0;
+        final List<dynamic> serverPreview =
+            serverMap['attendeePreview'] is List
+                ? List<dynamic>.from(serverMap['attendeePreview'] as List)
+                : const [];
+
+        if (mounted) {
+          final currentIdx = state.events.indexWhere(
+            (e) => e is Map && (e['_id'] ?? e['id'])?.toString() == eventId,
+          );
+          if (currentIdx != -1) {
+            final updatedList = List<dynamic>.from(state.events);
+            final currentEvent =
+                Map<String, dynamic>.from(updatedList[currentIdx] as Map);
+            currentEvent['isAttending'] = serverAttending;
+            currentEvent['attendeesCount'] = serverCount;
+            currentEvent['attendeePreview'] = serverPreview;
+            updatedList[currentIdx] = currentEvent;
+            state = state.copyWith(events: updatedList);
+            await _cacheBox?.put('events_list_cache', jsonEncode(updatedList));
+          }
+        }
+
+        return {
+          'isAttending': serverAttending,
+          'attendeesCount': serverCount,
+          'attendeePreview': serverPreview,
+        };
+      }
+      return null;
+    } catch (e) {
+      debugPrint("Event RSVP error: $e");
+      if (mounted && idx != -1) {
+        state = state.copyWith(events: previousEvents);
+      }
+      return null;
+    } finally {
+      _rsvpingEventIds.remove(eventId);
+    }
+  }
+
+  Future<List<dynamic>> fetchEventAttendees(String eventId) async {
+    final res = await _api.get('/api/events/$eventId/attendees');
+    if (res['success'] == true) {
+      final body = res['data'];
+      if (body is Map && body['data'] is List) {
+        return List<dynamic>.from(body['data'] as List);
+      }
+      if (body is List) return List<dynamic>.from(body);
+    }
+    throw Exception("Failed to load attendees");
   }
 
   Future<String?> createEvent({

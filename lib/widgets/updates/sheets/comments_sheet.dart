@@ -10,6 +10,7 @@ import 'package:vibration/vibration.dart';
 import '../../../viewmodels/updates_view_model.dart';
 import '../../../viewmodels/profile_view_model.dart';
 import '../../../screens/alumni_detail_screen.dart';
+import '../../app_selection_area.dart';
 import '../../robust_avatar.dart';
 
 class CommentsSheet extends ConsumerStatefulWidget {
@@ -490,29 +491,40 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
                                                 ],
                                               ),
                                               const SizedBox(height: 4),
-                                              Linkify(
-                                                onOpen: (link) async {
-                                                  final uri =
-                                                      Uri.tryParse(link.url);
-                                                  if (uri != null &&
-                                                      (uri.scheme == 'http' ||
-                                                          uri.scheme ==
-                                                              'https') &&
-                                                      await canLaunchUrl(uri)) {
-                                                    await launchUrl(uri,
-                                                        mode: LaunchMode
-                                                            .externalApplication);
-                                                  }
-                                                },
-                                                text:
-                                                    c['text']?.toString() ?? "",
-                                                style: AppFonts.text(
-                                                    fontSize: 14,
-                                                    color: textColor),
-                                                linkStyle: const TextStyle(
-                                                  color: Colors.blue,
-                                                  decoration:
-                                                      TextDecoration.underline,
+                                              AppSelectionArea(
+                                                child: Linkify(
+                                                  onOpen: (link) async {
+                                                    try {
+                                                      final uri = Uri.tryParse(
+                                                          link.url);
+                                                      if (uri != null &&
+                                                          (uri.scheme ==
+                                                                  'http' ||
+                                                              uri.scheme ==
+                                                                  'https') &&
+                                                          await canLaunchUrl(
+                                                              uri)) {
+                                                        await launchUrl(
+                                                          uri,
+                                                          mode: LaunchMode
+                                                              .externalApplication,
+                                                        );
+                                                      }
+                                                    } catch (_) {}
+                                                  },
+                                                  text: c['text']?.toString() ??
+                                                      "",
+                                                  style: AppFonts.bodyCopy(
+                                                    color: textColor,
+                                                  ),
+                                                  linkStyle: TextStyle(
+                                                    color: isDark
+                                                        ? const Color(0xFF34D399)
+                                                        : const Color(0xFF047857),
+                                                    fontWeight: FontWeight.w600,
+                                                    decoration:
+                                                        TextDecoration.underline,
+                                                  ),
                                                 ),
                                               ),
                                             ],

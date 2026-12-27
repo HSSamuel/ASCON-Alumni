@@ -16,6 +16,7 @@ import '../services/socket_service.dart';
 import '../utils/call_utils.dart';
 import '../utils/presence_formatter.dart';
 import '../viewmodels/profile_view_model.dart';
+import '../widgets/app_selection_area.dart';
 import '../widgets/full_screen_image.dart';
 import '../widgets/robust_avatar.dart';
 import 'chat_screen.dart';
@@ -159,21 +160,30 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
       _profileExists = true;
     });
 
-    SocketService().checkUserStatus(lookupId);
+    final String resolvedUserId =
+        (fullData['userId'] ?? fullData['_id'] ?? lookupId).toString().trim();
+    if (resolvedUserId.isNotEmpty) {
+      SocketService().checkUserStatus(resolvedUserId);
+    }
   }
 
   void _setupSocketListeners() {
-    final String targetUserId =
+    final String initialTargetId =
         (_currentAlumniData['userId'] ?? _currentAlumniData['_id'] ?? '')
             .toString()
             .trim();
-    if (targetUserId.isEmpty) return;
-
-    SocketService().checkUserStatus(targetUserId);
+    if (initialTargetId.isNotEmpty) {
+      SocketService().checkUserStatus(initialTargetId);
+    }
 
     _statusSubscription = SocketService().userStatusStream.listen((data) {
       if (!mounted) return;
-      if (data['userId']?.toString() == targetUserId) {
+      final String activeTargetId =
+          (_currentAlumniData['userId'] ?? _currentAlumniData['_id'] ?? '')
+              .toString()
+              .trim();
+      if (activeTargetId.isNotEmpty &&
+          data['userId']?.toString() == activeTargetId) {
         setState(() {
           _isOnline = data['isOnline'] == true;
           if (data['lastSeen'] != null) {
@@ -236,8 +246,11 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
     required String userId,
     required String fullName,
   }) async {
-    final String link = userId.isNotEmpty
-        ? AppConfig.shareUrl('alumni', userId)
+    final String shareCode =
+        (_currentAlumniData['shareCode'] ?? '').toString().trim();
+    final String publicId = shareCode.isNotEmpty ? shareCode : userId;
+    final String link = publicId.isNotEmpty
+        ? AppConfig.shareUrl('alumni', publicId)
         : AppConfig.webAppUrl;
     final String shareText = link;
     try {
@@ -1442,13 +1455,14 @@ class _AlumniDetailScreenState extends ConsumerState<AlumniDetailScreen> {
                 : null,
           ),
           const SizedBox(height: 12),
-          Text(
-            bioText,
-            style: AppFonts.text(
-              fontSize: 14.5,
-              height: 1.55,
-              color: hasBio ? textColor : subTextColor,
-              fontStyle: !hasBio ? FontStyle.italic : FontStyle.normal,
+          AppSelectionArea(
+            child: Text(
+              bioText,
+              style: AppFonts.bodyCopy(
+                color: hasBio ? textColor : subTextColor,
+              ).copyWith(
+                fontStyle: !hasBio ? FontStyle.italic : FontStyle.normal,
+              ),
             ),
           ),
         ],

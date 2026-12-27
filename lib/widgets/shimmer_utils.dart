@@ -13,6 +13,7 @@ class _ShimmerScope extends StatelessWidget {
     final highlightColor = isDark ? Colors.grey[700]! : Colors.grey[100]!;
 
     return Shimmer.fromColors(
+      enabled: !MediaQuery.disableAnimationsOf(context),
       baseColor: baseColor,
       highlightColor: highlightColor,
       period: const Duration(seconds: 2),
@@ -219,7 +220,7 @@ class FeedSkeleton extends StatelessWidget {
 }
 
 // ==========================================
-// 3. EVENT LIST SKELETON (Pro Grid Fix)
+// 3. EVENT LIST SKELETON (Editorial Magazine Layout)
 // ==========================================
 class EventListSkeleton extends StatelessWidget {
   const EventListSkeleton({super.key});
@@ -227,69 +228,147 @@ class EventListSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _ShimmerScope(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Featured Header
-          const ShimmerHelper.rectangular(width: 100, height: 20),
-          const SizedBox(height: 16),
-          
-          // Featured Carousel
-          const ShimmerHelper.rectangular(width: double.infinity, height: 180),
-          const SizedBox(height: 24),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double horizontalPad = constraints.maxWidth > 1180
+              ? ((constraints.maxWidth - 1180) / 2) + 16
+              : 16;
+          final bool isWide = constraints.maxWidth >= 880;
+          final int gridCols =
+              constraints.maxWidth >= 1120 ? 3 : (isWide ? 2 : 1);
 
-          // Category Chips Row
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: List.generate(
-                4,
-                (index) => const Padding(
-                  padding: EdgeInsets.only(right: 12),
-                  child: ShimmerHelper.rectangular(width: 80, height: 32),
+          return SingleChildScrollView(
+            physics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(horizontalPad, 14, horizontalPad, 32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1. Category Filter Pills
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const NeverScrollableScrollPhysics(),
+                  child: Row(
+                    children: List.generate(
+                      6,
+                      (_) => const Padding(
+                        padding: EdgeInsets.only(right: 8),
+                        child: ShimmerHelper.rectangular(width: 86, height: 32),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 24),
+                const SizedBox(height: 18),
 
-          Column(
-            children: List.generate(
-              4,
-              (_) => Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _buildEventRowItem(),
-              ),
+                // 2. Spotlight Header + Hero Card
+                const ShimmerHelper.rectangular(width: 112, height: 20),
+                const SizedBox(height: 10),
+                ShimmerHelper.rectangular(
+                  width: double.infinity,
+                  height: isWide ? 290 : 254,
+                ),
+                const SizedBox(height: 10),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    ShimmerHelper.rectangular(width: 20, height: 6),
+                    SizedBox(width: 6),
+                    ShimmerHelper.rectangular(width: 6, height: 6),
+                    SizedBox(width: 6),
+                    ShimmerHelper.rectangular(width: 6, height: 6),
+                  ],
+                ),
+                const SizedBox(height: 20),
+
+                // 3. Section Header
+                const ShimmerHelper.rectangular(width: 160, height: 20),
+                const SizedBox(height: 12),
+
+                // 4. Magazine Cards (Grid on Wide, Stacked on Mobile)
+                if (gridCols > 1)
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: gridCols * 2,
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: gridCols,
+                      mainAxisExtent: 360,
+                      crossAxisSpacing: 14,
+                      mainAxisSpacing: 14,
+                    ),
+                    itemBuilder: (_, __) => _buildMagazineCardSkeleton(),
+                  )
+                else
+                  Column(
+                    children: List.generate(
+                      3,
+                      (_) => Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: _buildMagazineCardSkeleton(),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-          )
-        ],
-      ),
+          );
+        },
       ),
     );
   }
 
-  Widget _buildEventRowItem() {
+  Widget _buildMagazineCardSkeleton() {
     return Container(
-      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.withValues(alpha: 0.15)),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.grey.withValues(alpha: 0.16)),
       ),
-      child: const Row(
+      child: const Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ShimmerHelper.rectangular(width: 84, height: 84),
-          SizedBox(width: 12),
-          Expanded(
+          // 16:9 Flyer Cover Placeholder
+          ShimmerHelper.rectangular(width: double.infinity, height: 156),
+          Padding(
+            padding: EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ShimmerHelper.rectangular(width: 64, height: 12),
-                SizedBox(height: 8),
+                // Category + Countdown Chips
+                Row(
+                  children: [
+                    ShimmerHelper.rectangular(width: 64, height: 18),
+                    SizedBox(width: 8),
+                    ShimmerHelper.rectangular(width: 72, height: 18),
+                  ],
+                ),
+                SizedBox(height: 10),
+                // Title
                 ShimmerHelper.rectangular(width: double.infinity, height: 16),
-                SizedBox(height: 8),
-                ShimmerHelper.rectangular(width: 130, height: 12),
+                SizedBox(height: 6),
+                ShimmerHelper.rectangular(width: 190, height: 16),
+                SizedBox(height: 10),
+                // Time & Location
+                ShimmerHelper.rectangular(width: 160, height: 12),
+                SizedBox(height: 12),
+                // Attendee Avatar Stack + Summary
+                Row(
+                  children: [
+                    ShimmerHelper.circular(width: 22, height: 22),
+                    SizedBox(width: 4),
+                    ShimmerHelper.circular(width: 22, height: 22),
+                    SizedBox(width: 8),
+                    ShimmerHelper.rectangular(width: 120, height: 12),
+                  ],
+                ),
+                SizedBox(height: 14),
+                // Footer Action Bar (Attend / Calendar / Share)
+                Row(
+                  children: [
+                    ShimmerHelper.rectangular(width: 78, height: 28),
+                    SizedBox(width: 10),
+                    ShimmerHelper.rectangular(width: 72, height: 22),
+                    SizedBox(width: 10),
+                    ShimmerHelper.rectangular(width: 56, height: 22),
+                  ],
+                ),
               ],
             ),
           ),
